@@ -14,7 +14,7 @@ namespace SprocketQoL;
 [BepInDependency(ModApi.Guid, BepInDependency.DependencyFlags.SoftDependency)] // Sprocket Mod API, if installed (ModApi.cs)
 public sealed class Plugin : BasePlugin
 {
-    internal const string Version = "1.12.0";
+    internal const string Version = "1.12.1";
     internal static ManualLogSource ModLog = null!;
     internal static ConfigEntry<bool>? AutoUpdate;
     internal static ConfigEntry<string>? Folded;
@@ -56,7 +56,7 @@ public sealed class Plugin : BasePlugin
             new AcceptableValueList<string>(PhotoOutput.Methods)));
         DrawingNoWireframe = Config.Bind("Drawing sheet", "No wireframe", false, "Omit the wireframe overlay from F9 colour and see-through exports. The separate lines-only drawing is unchanged.");
         DrawingSeeThroughOutline = Config.Bind("Drawing sheet", "See-through outline only", true, "Use only the vehicle silhouette over the see-through interior, instead of mesh edges. No wireframe disables this outline too.");
-        DrawingColourOutline = Config.Bind("Drawing sheet", "Colour outline only", true, "Use clean visible part contours and sharp corners on the colour drawing, without mesh triangulation. No wireframe disables these outlines too.");
+        DrawingColourOutline = Config.Bind("Drawing sheet", "Colour outline only", true, "Use clean visible part contours and sharp corners on the lines-only, colour and blue blueprint drawings, without mesh triangulation. Off: the full wireframe. No wireframe still removes the colour drawing's lines.");
         DrawingIntensity = Config.Bind("Drawing sheet", "Wireframe intensity percent", 100f, "Strength of geometry lines on F9 sheets, from 0 to 100. Paint, dimensions and text keep their strength.");
         DrawingElevation = Config.Bind("Drawing sheet", "Gun elevation and depression", false, "Show dashed gun positions at the laying drive's elevation and depression limits in the side view. Keeps the vehicle intact.");
         DrawingTraverse = Config.Bind("Drawing sheet", "Gun traverse", false, "Show dashed gun positions at the laying drive's left and right traverse limits in the top view (including casemates). Keeps the vehicle intact.");
