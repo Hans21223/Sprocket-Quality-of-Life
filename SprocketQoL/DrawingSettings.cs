@@ -37,11 +37,12 @@ public static class DrawingSettings
         ui.Slider("Line strength (%)", Plugin.DrawingIntensity?.Value ?? 100, 0, 100,
             Ui.FloatCallback(v => { if (Plugin.DrawingIntensity != null) Plugin.DrawingIntensity.Value = MathF.Round(v); }));
         if (!lines) ui.InfoField("Line strength still applies to lines-only and blue blueprint sheets.", 1);
+        // Shown either way: it also picks the lines-only sheet's lines.
+        Toggle("Clean outlines", Plugin.DrawingColourOutline?.Value ?? true,
+            v => { if (Plugin.DrawingColourOutline != null) Plugin.DrawingColourOutline.Value = v; },
+            "Lines-only, colour and blue blueprint sheets. On: outlines visible parts and sharp corners, hiding triangle seams and shallow facets. Off: draws the full wireframe.");
         if (lines)
         {
-            Toggle("Clean outlines", Plugin.DrawingColourOutline?.Value ?? true,
-                v => { if (Plugin.DrawingColourOutline != null) Plugin.DrawingColourOutline.Value = v; },
-                "Colour sheet. On: outlines visible parts and sharp corners, hiding triangle seams and shallow facets. Off: draws the full wireframe on the colour sheet.");
             Toggle("Silhouette", Plugin.DrawingSeeThroughOutline?.Value ?? true,
                 v => { if (Plugin.DrawingSeeThroughOutline != null) Plugin.DrawingSeeThroughOutline.Value = v; },
                 "See-through sheet. On: adds only the vehicle's outer silhouette over the visible interior. Off: draws the full wireframe on the see-through sheet.");

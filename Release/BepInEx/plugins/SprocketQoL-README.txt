@@ -1,5 +1,8 @@
-Quality of Life 1.12.0 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
+Quality of Life 1.12.1 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
 https://github.com/Hans21223/Sprocket-Quality-of-Life
+
+NEW IN 1.12.1
+- Drawing sheet: the lines-only picture and blue blueprint use the colour sheet's clean outlines (no triangle seams on flat plates).
 
 NEW IN 1.12.0
 - Slide amount: percent and millimetres beside the mouse while using the game's edge or vertex slide (experimental 0.2.57).
@@ -269,11 +272,11 @@ STRUCTURE TOOLS (hand-made structures and add-ons)
   horsepower and top speed, its guns (name, caliber, L/xx) and its description. Saved three times in
   Documents\My Games\Sprocket\Photos: lines only (black on white), in colour (with its decals) with the lines
   over it, and see-through (the armour as glass).
-  Colour uses thin clean outlines around visible parts and sharp corners, filtering flat
-  triangle seams, shallow facets and isolated speckles. See-through keeps its silhouette-only overlay.
-  In Drawing sheet, turn off "Clean outlines" or "Silhouette" to restore that export's wireframe.
-  Turn off "Drawing lines" to omit all added lines from both coloured exports.
-  These choices are saved between sessions; lines-only stays the same.
+  Lines only, colour and the blue blueprint use clean outlines around visible parts and sharp corners,
+  filtering flat triangle seams, shallow facets and isolated speckles. See-through keeps its silhouette-only overlay.
+  In Drawing sheet, turn off "Clean outlines" (lines only, colour, blueprint) or "Silhouette" (see-through)
+  to get the full wireframe back. Turn off "Drawing lines" to omit all added lines from both coloured exports.
+  These choices are saved between sessions.
 - Own paint: a structure's panel can give the part (and the selected parts) its own paint job ("Own paint 1"
   to "Own paint 9"), with its colours, camo and wear right in the panel. Saved with the design; Ctrl+Z
   undoes each change.

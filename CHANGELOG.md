@@ -1,3 +1,7 @@
+# Quality of Life 1.12.1
+
+- **Drawing sheet wireframe fix:** the lines-only picture and the blue blueprint now use the same clean outlines as the colour sheet (part edges, depth steps, sharp corners), so flat plates no longer show their triangle seams. **Clean outlines** in the Drawing sheet settings switches all three back to the full wireframe; it now shows even with Drawing lines off.
+
 # Quality of Life 1.12.0
 
 Helpers for the game's new edge and vertex slide (Sprocket 0.2.57 experimental: Shift+V, or G twice). On stable they stay off and nothing changes. The switches are in Mod Options > Build assist > Slide:

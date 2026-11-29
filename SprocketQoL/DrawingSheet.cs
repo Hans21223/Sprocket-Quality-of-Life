@@ -15,9 +15,8 @@ namespace SprocketQoL;
 /// front on top, from the side and from the back below, all at one scale, with a 1 m ruler. Saved three times to
 /// Documents\My Games\Sprocket\Photos: in lines only (black on white), in colour (the paint, lit evenly from every
 /// side, with its decals) with the same lines over it, and see-through (half the colour sheet, half the vehicle with its armour
-/// off). Colour and see-through have
-/// independently chosen lines: colour defaults to clean part contours, see-through to the silhouette only. Drawing: no
-/// wireframe omits both overlays. The lines come from the vehicle's own shapes (where faces meet at an angle, open
+/// off). Lines only and colour share the clean part contours by default (Clean outlines off: the wireframe), see-through
+/// has the silhouette only. Drawing: no wireframe omits the colour and see-through overlays. The lines come from the vehicle's own shapes (where faces meet at an angle, open
 /// edges, the outline of curved parts), with what's behind other parts left out; each view's outline comes from its
 /// picture, so parts whose shapes can't be read are still outlined.
 internal static class DrawingSheet
@@ -451,7 +450,7 @@ internal static class DrawingSheet
                     outlines[i] = new bool[v.Width * v.Height];
                     Drawing.Outline(solid[i], v.Width, v.Height, outlines[i]);
                     cleanOutlines[i] = (bool[])outlines[i].Clone();
-                    if (colourOutline && !noWireframe) Drawing.CleanContours(shapes, v, depth, cleanOutlines[i]);
+                    if (colourOutline) Drawing.CleanContours(shapes, v, depth, cleanOutlines[i]);
                     for (int p = 0; p < ink[i].Length; p++) ink[i][p] |= outlines[i][p];
                 }
                 // Top row: from above, then the front; below: the side, then the back (their bottoms level: the ground).
@@ -485,7 +484,8 @@ internal static class DrawingSheet
                         for (int x = 0; x < v.Width; x++)
                         {
                             int p = y * v.Width + x, q = ((at[i].Y + y) * w + at[i].X + x) * 3;
-                            if (ink[i][p]) DrawingOptions.Ink(lines, q, 0, intensity);
+                            // Same lines as the colour sheet: the triangle seams of flat plates stay off this one too.
+                            if (colourOutline ? cleanOutlines[i][p] : ink[i][p]) DrawingOptions.Ink(lines, q, 0, intensity);
                             bool shell = solid[i][p], core = insideSolid[i][p];
                             for (int c = 0; c < 3; c++)
                             {
@@ -525,7 +525,7 @@ internal static class DrawingSheet
                 Drawing.SavePng(name + " (see-through).png", w, h, seeThrough);
                 if (blue) Drawing.SavePng(name + " (blueprint).png", w, h,
                     DrawingOptions.Blueprint(lines, w, h, grid ? Math.Max(1, (int)MathF.Round(scale / 4)) : 0, gridStrength));
-                Plugin.ModLog.LogInfo($"QOL_DRAWING saved {name}.png, (colour) and (see-through), {w}x{h}: {shapes.Count} shapes drawn, {unreadable} meshes the game keeps unreadable (outlined only); overlays: colour={(noWireframe ? "none" : colourOutline ? "outline" : "wireframe")}, see-through={(noWireframe ? "none" : seeThroughOutline ? "outline" : "wireframe")}; intensity={intensity:P0}, gun limits={motion.Count}, blue blueprint={blue}");
+                Plugin.ModLog.LogInfo($"QOL_DRAWING saved {name}.png, (colour) and (see-through), {w}x{h}: {shapes.Count} shapes drawn, {unreadable} meshes the game keeps unreadable (outlined only); lines={(colourOutline ? "outline" : "wireframe")}, overlays: colour={(noWireframe ? "none" : colourOutline ? "outline" : "wireframe")}, see-through={(noWireframe ? "none" : seeThroughOutline ? "outline" : "wireframe")}; intensity={intensity:P0}, gun limits={motion.Count}, blue blueprint={blue}");
                 DesignEditor.Instance?.Say($"Drawing sheet saved (lines, colour, see-through{(blue ? ", blue blueprint" : "")}): {name}.png", 8);
             }
             catch (Exception ex) { Fail("couldn't draw the sheet", ex); }

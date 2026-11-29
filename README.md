@@ -3,6 +3,9 @@
 Everything needed to write BepInEx mods for **Sprocket** (IL2CPP, Unity 6), with a working example:
 **Quality of Life**, which adds small tools to the vehicle editor's own panels.
 
+**Quality of Life 1.12.1** gives the drawing sheet's lines-only picture and blue blueprint the colour sheet's clean
+outlines: no more triangle seams across flat plates. See [CHANGELOG.md](CHANGELOG.md).
+
 **Quality of Life 1.12.0** adds helpers for the game's edge and vertex slide on the experimental branch (0.2.57): the
 amount by the mouse, typed amounts, lining up, an Edge slide box, and Loop cut into a slide. Hovering the game's Fill,
 Merge, Split and Delete outlines them again, and pasted or mirrored guns keep their own laying drive. See [CHANGELOG.md](CHANGELOG.md).
@@ -318,12 +321,12 @@ alongside it through the loader's MLLoader. In the vehicle editor:
   and length in calibers, how many of each), its engine's horsepower and top speed forward and in reverse, and its
   description, in three columns. Three pictures: **lines only** (black on white), **colour** (the paint and decals,
   lit evenly from every side, with the same lines over it) and **see-through** (half the colour picture, half the
-  vehicle with its armour off: the armour as glass). Colour uses **clean outlines** around visible parts, depth steps and sharp corners, suppressing flat
-  triangle seams, shallow facets and isolated speckles. These thin dark-grey contours preserve detail throughout
-  the vehicle without a mesh overlay. See-through keeps only the vehicle silhouette by default.
-  In **Drawing sheet (F9)**, turn off **Clean outlines** or **Silhouette** to restore that export's wireframe, or turn off
-  **Drawing lines** to omit all added lines from both coloured exports. These choices are remembered between
-  sessions and leave the separate line drawing unchanged.
+  vehicle with its armour off: the armour as glass). Lines only, colour and the blue blueprint use **clean outlines**
+  around visible parts, depth steps and sharp corners, suppressing flat triangle seams, shallow facets and isolated
+  speckles (on colour they are thin and dark grey). See-through keeps only the vehicle silhouette by default.
+  In **Drawing sheet (F9)**, turn off **Clean outlines** (lines only, colour, blue blueprint) or **Silhouette**
+  (see-through) to get the full wireframe back, or turn off **Drawing lines** to omit all added lines from both
+  coloured exports. These choices are remembered between sessions.
   **Line strength (%)** adjusts geometry-line strength from 0 to 100 on all sheets, without fading
   paint, dimensions or labels. **Gun elevation** adds dashed barrel positions and angle labels
   in the side view; **Gun traverse** independently shows the laying drive's left/right limits in the top
