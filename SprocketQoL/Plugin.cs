@@ -14,7 +14,7 @@ namespace SprocketQoL;
 [BepInDependency(ModApi.Guid, BepInDependency.DependencyFlags.SoftDependency)] // Sprocket Mod API, if installed (ModApi.cs)
 public sealed class Plugin : BasePlugin
 {
-    internal const string Version = "1.12.1";
+    internal const string Version = "1.12.2";
     internal static ManualLogSource ModLog = null!;
     internal static ConfigEntry<bool>? AutoUpdate;
     internal static ConfigEntry<string>? Folded;
@@ -31,7 +31,7 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<bool>? DrawingGrid;
     internal static ConfigEntry<float>? DrawingGridIntensity;
     internal static ConfigEntry<string>? DrawingHiddenGunLimits;
-    internal static ConfigEntry<float>? ExplodeSpread, FlashlightPercent, FullbrightPercent, UiScalePercent;
+    internal static ConfigEntry<float>? HiddenPartOpacity, FlashlightPercent, FullbrightPercent, UiScalePercent;
     internal static ConfigEntry<int>? BackupsKept;
     internal static ConfigEntry<float>? RotationSnap;
     internal static ConfigEntry<bool>? MirrorMerge, MirrorSplit, TurretMirror, RelativeSnap;
@@ -74,7 +74,9 @@ public sealed class Plugin : BasePlugin
         SlidePanel = Config.Bind("Panels", "Slide panel", true, "After the game's edge slide (Sprocket 0.2.57 and later), a box to change its amount, Even, Flip and Clamp afterwards");
         SlideAfterCut = Config.Bind("Editor", "Slide after cut", true, "Loop cut with one cut goes straight into the game's edge slide of the new loop (Sprocket 0.2.57 and later): place it with the mouse or type an amount");
         PartMassMarkers = Config.Bind("Panels", "Show part mass markers", true, "Show the blue mass marker for each part when COM is enabled in the editor view filters. Disabling COM hides both vehicle and part mass markers.");
-        ExplodeSpread = Config.Bind("Panels", "Exploded view spread", 0.5f, "How far apart the exploded view (F2) moves parts, in metres (F3 / F4 change it)");
+        HiddenPartOpacity = Config.Bind("Panels", "Hidden part opacity", 0f, new ConfigDescription(
+            "Opacity of parts hidden with F2 or F3, in percent (0: completely invisible; 1-100: see-through ghost, still click-through).",
+            new AcceptableValueRange<float>(0f, 100f)));
         FlashlightPercent = Config.Bind("Panels", "Flashlight brightness", 80f, "How bright the flashlight (F6) is where it lands, in percent of the sun");
         FullbrightPercent = Config.Bind("Panels", "Fullbright brightness", 25f, "How bright each of fullbright's (F7) 14 lights is, in percent of the sun");
         RotationSnap = Config.Bind("Editor", "Rotation snap (degrees)", 0f, "While the game's rotation snap is on, turns snap in steps of this many degrees instead of the game's own (7.5 makes a 48-sided circle, 5 a 72-sided one). 0 keeps the game's step.");
@@ -122,7 +124,7 @@ public sealed class Plugin : BasePlugin
         AddComponent<DesignEditor>();
         AddComponent<DriveRecorder>();
         var harmony = new Harmony("local.sprocket.qol");
-        var features = new[] { typeof(InspectorSection), typeof(MassMarkers), typeof(TurretDriveRepair), typeof(TurretMotorLifecycle), typeof(ShapeTools), typeof(RestoreSection), typeof(UndoStepLifetime), typeof(HoleQuality), typeof(MeshTools), typeof(MeshSelection), typeof(BuildAssist), typeof(WorkshopLibrary), typeof(MergeFaces), typeof(Hotkeys), typeof(TurretCopy), typeof(ExplodedView), typeof(GunLength), typeof(GearSpeeds), typeof(PartPaint), typeof(PartPaint.SavedPaintLoad), typeof(ImageAddresses), typeof(DrawingSheet.NoHover), typeof(DrawingSettings), typeof(RotationSnap), typeof(MirrorMerge), typeof(MirrorSplit), typeof(ObjTransfer), typeof(ModOptions), typeof(NativePanels), typeof(RightClickMenu), typeof(PlayReport) };
+        var features = new[] { typeof(InspectorSection), typeof(MassMarkers), typeof(TurretDriveRepair), typeof(TurretMotorLifecycle), typeof(ShapeTools), typeof(RestoreSection), typeof(UndoStepLifetime), typeof(HoleQuality), typeof(MeshTools), typeof(MeshSelection), typeof(BuildAssist), typeof(WorkshopLibrary), typeof(MergeFaces), typeof(Hotkeys), typeof(TurretCopy), typeof(GunLength), typeof(GearSpeeds), typeof(PartPaint), typeof(PartPaint.SavedPaintLoad), typeof(ImageAddresses), typeof(DrawingSheet.NoHover), typeof(DrawingSettings), typeof(RotationSnap), typeof(MirrorMerge), typeof(MirrorSplit), typeof(ObjTransfer), typeof(ModOptions), typeof(NativePanels), typeof(RightClickMenu), typeof(PlayReport) };
         features = features.Concat(new[] { typeof(CommandPalette), typeof(PartPatterns), typeof(CameraPrecision) }).ToArray();
         // One hook at a time: a game method a game update removed turns off that hook only (Mod Options > Compatibility).
         foreach (var feature in features) Hooks.Attach(harmony, feature);
@@ -136,7 +138,7 @@ public sealed class Plugin : BasePlugin
         catch (Exception ex) { Log.LogWarning($"QOL_UPDATE couldn't start: {ex.Message}"); }
         if (Hooks.Failures.Any()) Log.LogWarning("Quality of Life: " + Hooks.Summary());
         else Log.LogInfo("Quality of Life: " + Hooks.Summary());
-        Log.LogInfo("Quality of Life loaded: Turret to Add-on, Merge add-ons, Cut with add-on, Hole quality, Merge faces, Mesh tools, Hotkeys, Turret copy, Exploded view, Gun length, Speed & acceleration, Max-quality photo, Own paint, Bridge, Circle, Fix mirror, Mirror merge, Mirror split, Rotation snap, OBJ export / import (F10).");
+        Log.LogInfo("Quality of Life loaded: Turret to Add-on, Merge add-ons, Cut with add-on, Hole quality, Merge faces, Mesh tools, Hotkeys, Turret copy, Gun length, Speed & acceleration, Max-quality photo, Own paint, Bridge, Circle, Fix mirror, Mirror merge, Mirror split, Rotation snap, OBJ export / import (F10).");
     }
 
     /// The settings on QoL's page in the Sprocket Mod API's Mod menu, when the API is installed. The keys are in its
@@ -149,7 +151,7 @@ public sealed class Plugin : BasePlugin
             range: d => (d.Section + "/" + d.Key) switch
             {
                 "Drawing sheet/Wireframe intensity percent" or "Drawing sheet/Grid intensity percent" => (0, 100, 5),
-                "Panels/Exploded view spread" => (0, 5, 0.1),
+                "Panels/Hidden part opacity" => (0, 100, 5),
                 "Panels/Flashlight brightness" => (0, 200, 5),
                 "Panels/Fullbright brightness" => (0, 100, 5),
                 "Editor/Rotation snap (degrees)" => (0, 45, 0.5),

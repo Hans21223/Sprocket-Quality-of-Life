@@ -3,6 +3,10 @@
 Everything needed to write BepInEx mods for **Sprocket** (IL2CPP, Unity 6), with a working example:
 **Quality of Life**, which adds small tools to the vehicle editor's own panels.
 
+**Quality of Life 1.12.2** replaces Exploded view with non-destructive **Part visibility** (**F2** hide selected,
+**F3** isolate selected, **F4** show all) and adds a **Hide opacity (%)** slider in **Settings > Mod Options** so
+hidden parts can stay visible as click-through ghosts. See [CHANGELOG.md](CHANGELOG.md).
+
 **Quality of Life 1.12.1** gives the drawing sheet's lines-only picture and blue blueprint the colour sheet's clean
 outlines: no more triangle seams across flat plates. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -300,10 +304,11 @@ alongside it through the loader's MLLoader. In the vehicle editor:
 - **Split both sides with Mirror:** the game's Split (its edge cut) ignores Mirror. Now, with Mirror on, it also splits
   from the selected edge's mirror image, in the same step (Ctrl+Z undoes both). A cut whose ring crosses the middle
   already does both sides. Turn Mirror off to split one side only.
-- **Exploded view (F2):** the running gear (tracks, road wheels, sprockets, idlers, suspension) stays on the ground and
-  the hull lifts off it; every other part moves away from the part it's on, straight up or down or outward on the
-  level, and parts on parts go further; **F3 / F4** bring them closer or further apart (the spread is remembered). F2 again
-  puts everything back. Only what's drawn moves: whenever the design is saved or read, the parts go back first.
+- **Part visibility (F2 / F3 / F4):** **F2** hides the selected parts (stackable, so you can peel away layers),
+  **F3** isolates only the selected parts (press again to toggle off), and **F4** shows all hidden parts again.
+  Hidden parts' colliders and decals are turned off so clicks pass straight through; **Hide opacity (%)** in
+  **Settings > Mod Options** (default 0%, completely invisible) lets you show hidden parts as a semi-transparent ghost
+  while keeping them click-through. Everything restores automatically on F4, reload or leaving the editor.
 - **Shadows off / on (F5):** turns off every light's shadows and back on, exactly as they were. While they're off, a
   shadowless headlight (the sun's colour, 60% of its strength) points wherever the camera looks, so the sides turned
   away from the sun aren't black.
@@ -356,7 +361,7 @@ alongside it through the loader's MLLoader. In the vehicle editor:
   traverse motors and laying drives are unchecked. **All**, **None**, **Defaults** and **Use editor selection**
   provide quick choices. Export writes an OBJ, material file and texture folder together; keep these files together.
   Geometry uses a shared tank origin, metres and Y-up, preserving each part's position, rotation, size and mirrors.
-  Turn off exploded view with F2 first. Existing exports are never overwritten.
+  Existing exports are never overwritten.
   **Import model** saves OBJ geometry as an editable plate-structure blueprint, with optional scale and whole-mm
   plate thickness. Choose the faction and blueprint name; the destination is
   `Documents\My Games\Sprocket\Factions\<faction>\Blueprints\Plate Structures`. OBJ objects become disconnected

@@ -552,10 +552,10 @@ public sealed class DesignEditor : MonoBehaviour
             if (wasReady && !ready)
                 // Each on its own: one that couldn't run (1.8.6-1.8.7's Speed & acceleration on Sprocket 0.2.55.5) stopped
                 // the rest, and QoL's panel sections were gone after the next visit.
-                foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Mesh tools", MeshTools.LeftEditor), ("Exploded view", ExplodedView.LeftEditor),
+                foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Mesh tools", MeshTools.LeftEditor),
                              ("Gear speeds", GearSpeeds.LeftEditor), ("Predictive build assist", BuildAssist.LeftEditor), ("Mesh selection", MeshSelection.LeftEditor),
                              ("QoL Workshop", WorkshopLibrary.LeftEditor), ("Tool search", CommandPalette.LeftEditor), ("Part patterns", PartPatterns.LeftEditor),
-                             ("Own paint", PartPaint.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Show only selected", IsolateView.Show) })
+                             ("Own paint", PartPaint.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor) })
                     Ui.Guard(feature, leave);
         });
         if (!EditorModal.BlocksInput) Ui.Guard("OBJ menu", ObjTransfer.Update);
@@ -568,7 +568,6 @@ public sealed class DesignEditor : MonoBehaviour
             if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Right-click menu", RightClickMenu.Update);
             if (!PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Slide", SlideAssist.Tick);
             Ui.Guard("Mesh tools keys", MeshTools.Keys);
-            Ui.Guard("Exploded view", ExplodedView.Keys);
             Ui.Guard("Show only selected", IsolateView.Keys);
             Ui.Guard("Own paint", PartPaint.Tick);
             Ui.Guard("Hotkeys", Hotkeys.Keys);
@@ -986,8 +985,7 @@ public sealed class DesignEditor : MonoBehaviour
 
     public void OnDestroy()
     {
-        Ui.Guard("Close exploded view", ExplodedView.LeftEditor);
-        Ui.Guard("Show only selected", IsolateView.Show);
+        Ui.Guard("Part visibility", IsolateView.LeftEditor);
         Ui.Guard("UI scale", UiScale.Restore);
         if (ReferenceEquals(Instance, this)) Instance = null;
     }

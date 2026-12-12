@@ -324,7 +324,7 @@ internal static class BuildAssist
                 for(int k=1;k+1<ids.Length;k++)s.Triangles.Add(new(nextSurfaceId++,s.Original[ids[0]],s.Original[ids[k]],s.Original[ids[k+1]]));
             }
         }
-        if(MeshAssistSettings.CrossPartTargets?.Value==true && !ExplodedView.Active) CaptureOtherParts(s,mesh,block,ref nextSurfaceId);
+        if(MeshAssistSettings.CrossPartTargets?.Value==true) CaptureOtherParts(s,mesh,block,ref nextSurfaceId);
         return s;
     }
 

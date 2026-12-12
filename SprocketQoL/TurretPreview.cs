@@ -44,7 +44,7 @@ internal static class TurretPreview
     {
         if (Event.current?.type != EventType.Repaint) return;
         bool always = Plugin.TurretPreviewAlways?.Value == true;
-        if (!always && Plugin.TurretPreview?.Value != true || DrawingSheet.Capturing || PhotoShot.Capturing || ExplodedView.Active
+        if (!always && Plugin.TurretPreview?.Value != true || DrawingSheet.Capturing || PhotoShot.Capturing
             || EditorModal.BlocksInput || DesignEditor.Instance is not { IsReady: true } editor || Camera.main is not { } camera) return;
         if (Time.unscaledTime >= nextLook)
         {

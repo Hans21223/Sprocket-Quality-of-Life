@@ -1,3 +1,8 @@
+# Quality of Life 1.12.2
+
+- **Part visibility (F2 / F3 / F4) replaces Exploded view:** removed Exploded view (F2 / F3 / F4) and replaced it with non-destructive part visibility controls that never move part transforms: **F2** hides selected parts (stackable), **F3** isolates only the selected parts (press again to toggle off), and **F4** shows all hidden parts.
+- **Hidden part opacity (Mod Options):** added **Hide opacity (%)** in Settings > Mod Options (default 0%, completely invisible; 1–100% shows hidden parts as a semi-transparent ghost while keeping them click-through).
+
 # Quality of Life 1.12.1
 
 - **Drawing sheet wireframe fix:** the lines-only picture and the blue blueprint now use the same clean outlines as the colour sheet (part edges, depth steps, sharp corners), so flat plates no longer show their triangle seams. **Clean outlines** in the Drawing sheet settings switches all three back to the full wireframe; it now shows even with Drawing lines off.

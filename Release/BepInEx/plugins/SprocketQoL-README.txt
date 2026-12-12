@@ -1,5 +1,11 @@
-Quality of Life 1.12.1 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
+Quality of Life 1.12.2 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
 https://github.com/Hans21223/Sprocket-Quality-of-Life
+
+NEW IN 1.12.2
+- Part visibility (F2 / F3 / F4) replaces Exploded view: F2 hides selected parts (stackable), F3 isolates only the
+  selected parts, and F4 shows all hidden parts.
+- Hide opacity (%) in Mod Options > Settings (default 0%, completely invisible; 1-100% renders hidden parts as a
+  semi-transparent ghost while keeping them click-through).
 
 NEW IN 1.12.1
 - Drawing sheet: the lines-only picture and blue blueprint use the colour sheet's clean outlines (no triangle seams on flat plates).
@@ -168,7 +174,6 @@ Engines, powertrain, transmissions, ammunition, internal fuel tanks, crew, gunne
 and laying drives start unchecked. You can include them individually or by category.
 All geometry uses one tank coordinate frame in metres, Y-up; relative positions, rotations, scale and mirrors stay.
 Export makes an OBJ, MTL and texture folder; keep them together. Choose a new filename; existing files are kept.
-Press F2 to close exploded view before export.
 Import model: choose an OBJ, faction, blueprint name, scale and whole-mm plate thickness. The editable structure
 is saved in Documents\My Games\Sprocket\Factions\<faction>\Blueprints\Plate Structures. OBJ objects become
 disconnected pieces of one editable structure, keeping their relative positions. Add it from the game's
@@ -253,9 +258,9 @@ STRUCTURE TOOLS (hand-made structures and add-ons)
   Numpad 1 / 3 / 7, Ctrl for back / other side / from below, Numpad 9 the opposite view). In a straight view it
   shows the vehicle's width and height as dimension lines, to the centimetre (Measurements; antennas not
   counted). The game's fog is off in orthographic view and the move / turn / scale arrows keep a normal size.
-- Exploded view: F2 pulls the parts apart to see inside, tracks and wheels staying on the ground (F3 / F4 closer /
-  further), F2 again puts them back.
-  Only what's drawn moves; saving is never affected.
+- Part visibility: F2 hides the selected parts (stackable), F3 isolates only the selected parts, and F4 shows all
+  hidden parts again. Colliders and decals go off so clicks pass through; Hide opacity (%) in Mod Options > Settings
+  (default 0%) can render hidden parts as a semi-transparent ghost.
 - F5 turns shadows off (with a headlight from the camera, so no side is black) and back on.
 - F6 turns on a flashlight that points where the mouse points (F6 again turns it off); its brightness is
   in Mesh tools.

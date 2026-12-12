@@ -226,7 +226,7 @@ public static class Hotkeys
         if (Plugin.PredictiveBuild?.Value == true) found.Add($"Build assist: hold {K("applyPrediction")} during a move to use the suggested target");
         found.Add($"View: {K("ortho")}  Orthographic   |   {K("zoomIn")} / {K("zoomOut")}  Zoom");
         found.Add($"View: {K("front")} / {K("side")} / {K("top")}  Front / side / top   |   {K("opposite")}  Opposite");
-        found.Add($"Spacing: {K("explode")}  Exploded view   |   {K("explodeCloser")} / {K("explodeFurther")}  Closer / further");
+        found.Add($"Visibility: {K("hideParts")}  Hide selected   |   {K("isolate")}  Isolate   |   {K("showAllParts")}  Show all");
         found.Add($"Lighting: {K("shadows")}  Shadows   |   {K("flashlight")}  Flashlight   |   {K("fullbright")}  Fullbright");
         found.Add($"Capture: {K("photo")}  Photo (photo mode)   |   {K("drawing")}  Drawing sheet");
         found.Add($"Models: {K("obj")}  OBJ export / import menu   |   {K("menu")}  QoL settings and keys");

@@ -441,7 +441,6 @@ public static class ObjTransfer
     {
         var editor = DesignEditor.Instance!;
         if (editor.IsBusy || editor.CaptureBlocked()) return;
-        if (ExplodedView.Active) throw new InvalidOperationException($"Close this menu, then press {Keybinds.Shown("explode")} to put the exploded view back before exporting. This keeps every part in its normal position.");
         if (selected.Count == 0) throw new InvalidOperationException("Select at least one part to export.");
         Directory.CreateDirectory(directory);
         string name = Conversion.Parse(editor.Snapshot())["header"]?["name"]?.GetValue<string>() ?? "Tank";

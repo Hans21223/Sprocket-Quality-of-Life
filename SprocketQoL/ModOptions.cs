@@ -307,7 +307,7 @@ internal static class ModOptions
         Toggle(ui, Plugin.RelativeSnap, "Relative snap", "Snapping a move moves the points in whole grid steps from where they start, instead of putting each point on the grid: off-grid shapes keep their shape.");
         ui.InfoField("Rotation snap 0 keeps the game's own step. Light strengths are in percent of the sun.", 1);
         Slider(ui, Plugin.RotationSnap, "Rotation snap (°)", 0, 45, 0.5f);
-        Slider(ui, Plugin.ExplodeSpread, "Explode gap (m)", 0.1f, 3, 0.05f);
+        Slider(ui, Plugin.HiddenPartOpacity, "Hide opacity (%)", 0, 100, 5, IsolateView.RefreshOpacity);
         Slider(ui, Plugin.FlashlightPercent, "Flashlight (%)", 5, 300, 5);
         Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1);
         if (Plugin.BackupsKept is { } backups)
@@ -330,10 +330,10 @@ internal static class ModOptions
         ui.ToggleField(label, entry.Value, change, tooltip);
     }
 
-    static void Slider(IGUIElementDrawer ui, ConfigEntry<float>? entry, string label, float min, float max, float step)
+    static void Slider(IGUIElementDrawer ui, ConfigEntry<float>? entry, string label, float min, float max, float step, Action? onChange = null)
     {
         if (entry == null) return;
-        var change = Ui.FloatCallback(v => entry.Value = MathF.Round(v / step) * step);
+        var change = Ui.FloatCallback(v => { entry.Value = MathF.Round(v / step) * step; onChange?.Invoke(); });
         keepFloats.Add(change);
         ui.Slider(label, entry.Value, min, max, change);
     }
