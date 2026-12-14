@@ -25,10 +25,10 @@ public static class MergeFaces
         var ui = Ui.Drawer(layout);
         if (ui == null || __instance.TryCast<FreeformPlateStructureEditor>() == null) return; // face editing is freeform only
         Ui.Section(layout, "Merge faces");
-        ui.InfoField("Faces mode: select adjacent faces to simplify their shared surface. Ctrl+Z undoes it.", 2);
-        var sideTip = new Tip("Shared boundary points", "Click to cycle how straight-side points shared with unselected faces are handled. Remove extra lines also rebuilds adjoining faces, keeping them connected. Allow gaps skips shared points and can leave seams when moved. Keep corners preserves every shared boundary point.");
+        ui.InfoField("Faces mode: select adjacent flat faces to merge them into fewer faces. Ctrl+Z undoes.", 2);
+        var sideTip = new Tip("Shared boundary points", "Choose how boundary points shared with unselected faces are handled: Remove extra lines, Allow gaps, or Keep corners.");
         ui.Button(SideNames[sides], Ui.Callback(() => { sides = (sides + 1) % SideNames.Length; __instance.RequestRedraw(); }), sideTip);
-        var tip = new Tip("Merge selected faces", "Select at least two faces sharing an edge. Combines coplanar faces into fewer faces; bends over 20 degrees stay separate. Mirror follows the editor's Mirror setting. Ctrl+Z undoes it.");
+        var tip = new Tip("Merge selected faces", "Select 2+ adjacent faces to merge flat surfaces (angles over 20° stay separate). Follows Mirror; Ctrl+Z undoes.");
         ui.Button("Merge selected faces", Ui.Callback(() =>
         {
             mirror = __instance.meshEditor.Symmetry;

@@ -12,23 +12,23 @@ internal static class Keybinds
 
     internal static readonly Bind[] All =
     {
-        new("menu", "Quality of Life", "Settings and keys (this window)", "F11"),
+        new("menu", "Quality of Life", "QoL keys window", "F11"),
         new("workshop", "Quality of Life", "Open QoL Workshop", "Ctrl+Shift+Space"),
         new("commandSearch", "Quality of Life", "Search tools", "Ctrl+Space"),
-        new("hotkeys", "Panels", "Show or hide the hotkeys box", "F1"),
+        new("hotkeys", "Panels", "Toggle shortcuts box", "F1"),
         new("hideParts", "View", "Hide selected parts", "F2"),
-        new("isolate", "View", "Show only the selected parts", "F3"),
+        new("isolate", "View", "Isolate selected parts", "F3"),
         new("showAllParts", "View", "Show all hidden parts", "F4"),
         new("shadows", "Lighting", "Shadows", "F5"),
         new("flashlight", "Lighting", "Flashlight", "F6"),
         new("fullbright", "Lighting", "Fullbright", "F7"),
-        new("photo", "Capture", "Max-quality photo (in photo mode)", "F8"),
+        new("photo", "Capture", "High-res photo (Photo Mode)", "F8"),
         new("drawing", "Capture", "Drawing sheet", "F9"),
         new("obj", "Models", "OBJ export / import menu", "F10"),
-        new("front", "View", "Front view (Ctrl: back)", "Numpad1"),
-        new("side", "View", "Right side view (Ctrl: left)", "Numpad3"),
-        new("top", "View", "Top view (Ctrl: from below)", "Numpad7"),
-        new("opposite", "View", "The opposite view", "Numpad9"),
+        new("front", "View", "Front view (Ctrl: rear)", "Numpad1"),
+        new("side", "View", "Right view (Ctrl: left)", "Numpad3"),
+        new("top", "View", "Top view (Ctrl: bottom)", "Numpad7"),
+        new("opposite", "View", "Opposite view", "Numpad9"),
         new("ortho", "View", "Orthographic view", "Numpad5"),
         new("zoomIn", "View", "Orthographic zoom in", "NumpadPlus"),
         new("zoomOut", "View", "Orthographic zoom out", "NumpadMinus"),
@@ -37,12 +37,13 @@ internal static class Keybinds
         new("inset", "Mesh", "Inset", "I"),
         new("extrudeNormal", "Mesh", "Extrude along normal", ""), // no default: the game's own extrude is E, with any modifier
         new("bevel", "Mesh", "Bevel", "V"),
+        new("nextThickenEdge", "Mesh", "Cycle corner thicken edge", "Shift+E"),
         new("selectFlat", "Selection", "Select linked flat faces", "U"),
         new("proportional", "Selection", "Proportional editing", "O"),
         new("applyPrediction", "Mesh", "Apply prediction (hold)", "N"),
         new("cycleSelection", "Selection", "Cycle overlapping targets", "Alt+N"),
         new("cyclePrediction", "Mesh", "Cycle predicted targets", "Shift+N"),
-        new("join", "Add-ons", "Merge into the last selected add-on", "Ctrl+J"),
+        new("join", "Add-ons", "Merge into last selected add-on", "Ctrl+J"),
     };
 
     static readonly Dictionary<string, ConfigEntry<string>> entries = new();
@@ -57,7 +58,16 @@ internal static class Keybinds
         foreach (var b in All)
         {
             entries[b.Id] = config.Bind("Keybinds", b.Id, b.Default,
-                $"{b.Group}: {b.Name}. A key such as F9, P or Numpad1, with Ctrl+, Shift+ or Alt+ in front if wanted; empty for none.");
+                $"{b.Group}: {b.Name}. Example: F9, P, or Numpad1 (optional Ctrl+, Shift+, Alt+). Leave blank for none.");
+            if (b.Id == "isolate")
+            {
+                string migrated = PartVisibilityState.MigrateIsolateKey(entries[b.Id].Value);
+                if (!string.Equals(migrated, entries[b.Id].Value, StringComparison.Ordinal))
+                {
+                    entries[b.Id].Value = migrated;
+                    Plugin.ModLog.LogInfo("Keybinds: migrated legacy isolate key NumpadDivide -> F3");
+                }
+            }
             parsed[b.Id] = Parse(entries[b.Id].Value);
         }
         foreach (var b in All)
@@ -69,6 +79,11 @@ internal static class Keybinds
             // A key changed in QoL's window before the API was installed carries over; a key rebound in the API's
             // window is QoL's from then on.
             var theirs = ModApi.KeyText(handle);
+            if (b.Id == "isolate" && Same(theirs, "NumpadDivide"))
+            {
+                ModApi.SetKeyText(handle, entries[b.Id].Value);
+                continue;
+            }
             if (theirs == null || Same(theirs, entries[b.Id].Value)) continue;
             if (Same(theirs, b.Default)) ModApi.SetKeyText(handle, entries[b.Id].Value);
             else Adopt(b.Id, theirs);

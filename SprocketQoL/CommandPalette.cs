@@ -71,9 +71,9 @@ internal static class CommandPalette
     }
     static IEnumerable<RightClickMenu.Command> BuiltIns()
     {
-        yield return new("Workshop/Open", "Workshop", "Open presets, saved parts and recovery", Keybinds.Shown("workshop"), true, "", WorkshopLibrary.Open);
+        yield return new("Workshop/Open", "Workshop", "Open QoL Workshop (presets, saved parts, recovery)", Keybinds.Shown("workshop"), true, "", WorkshopLibrary.Open);
         bool parts = DesignEditor.Instance?.SelectedParts().Count > 0;
-        yield return new("Patterns/Open", "Parts", "Repeat selected parts: line or circle", "", parts, "Select attached parts to repeat.", PartPatterns.Open);
+        yield return new("Patterns/Open", "Parts", "Repeat selected parts (line or circle)", "", parts, "Select attached parts to repeat first.", PartPatterns.Open);
     }
     static void Execute(RightClickMenu.Command command)
     {
@@ -93,16 +93,16 @@ internal static class CommandPalette
     {
         var rect = NativeUi.Node("Commands", canvas!.transform, 0, 0, 1000, 630); rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(.5f,.5f); panel = rect.gameObject;
         panel.AddComponent<Image>().color = new Color(.08f,.09f,.105f,1);
-        NativeUi.Label(font,panel.transform,"Find an editor action",22,16,740,35,24);
+        NativeUi.Label(font,panel.transform,"Search editor actions",22,16,740,35,24);
         NativeUi.Click(font,callbacks,panel.transform,"Close / Esc",820,16,155,34,Close);
         var input = NativeUi.Node("Command search",panel.transform,22,66,745,40); var background = input.gameObject.AddComponent<Image>(); background.color = new Color(.12f,.13f,.15f);
         var field = input.gameObject.AddComponent<TMP_InputField>(); field.targetGraphic = background;
         var viewport = NativeUi.Node("Text viewport",input,8,5,729,30); viewport.gameObject.AddComponent<RectMask2D>(); field.textViewport = viewport;
         var text = NativeUi.Label(font,viewport,"",0,0,729,30,18); text.enableWordWrapping=false; text.overflowMode=TextOverflowModes.Overflow; field.textComponent=text;
-        var hint = NativeUi.Label(font,viewport,"Search tools, settings, selection…",0,0,729,30,18); hint.color=new Color(.6f,.63f,.68f); field.placeholder=hint; field.lineType=TMP_InputField.LineType.SingleLine;
+        var hint = NativeUi.Label(font,viewport,"Search tools, actions, views...",0,0,729,30,18); hint.color=new Color(.6f,.63f,.68f); field.placeholder=hint; field.lineType=TMP_InputField.LineType.SingleLine;
         var change=DelegateSupport.ConvertDelegate<UnityAction<string>>(new Action<string>(value=>{search=value;page=0;redrawRows=true;}))!; textCallbacks.Add(change);field.onValueChanged.AddListener(change);
         field.ActivateInputField();
-        NativeUi.Click(font,callbacks,panel.transform,"Favourites on/off",780,66,195,40,()=>{onlyFavourites=!onlyFavourites;page=0;redrawRows=true;}); Rows();
+        NativeUi.Click(font,callbacks,panel.transform,"Favourites only",780,66,195,40,()=>{onlyFavourites=!onlyFavourites;page=0;redrawRows=true;}); Rows();
     }
     static void Rows()
     {
@@ -118,11 +118,11 @@ internal static class CommandPalette
             NativeUi.Label(font,rows.transform,command.Section+(!command.Enabled?" · "+command.Reason:""),32,y+29,815,17,12);
             NativeUi.Click(font,rowCallbacks,rows.transform,favourites.Contains(command.Id)?"Starred":"Star",862,y,113,29,()=>{if(!favourites.Add(command.Id))favourites.Remove(command.Id);Save();redrawRows=true;});row++;
         }
-        if(shown.Count==0)NativeUi.Label(font,rows.transform,"No matching commands. Try another word or turn off the favourites filter.",22,10,950,60,18);
+        if(shown.Count==0)NativeUi.Label(font,rows.transform,"No matching actions. Try another search word or turn off Favourites.",22,10,950,60,18);
         NativeUi.Click(font,rowCallbacks,rows.transform,"Previous",22,392,150,32,()=>{page--;redrawRows=true;});
         NativeUi.Label(font,rows.transform,$"{page+1} / {pages} · {shown.Count} actions"+(onlyFavourites?" · favourites":""),195,399,560,26,16);
         NativeUi.Click(font,rowCallbacks,rows.transform,"Next",820,392,155,32,()=>{page++;redrawRows=true;});
-        NativeUi.Label(font,rows.transform,message.Length>0?message:"Enter runs the first available result. Star actions for quick access; recent actions rise to the top.",22,444,953,45,16);
+        NativeUi.Label(font,rows.transform,message.Length>0?message:"Press Enter to run the top available action. Star favourites for quick access.",22,444,953,45,16);
     }
     static void Load()
     {

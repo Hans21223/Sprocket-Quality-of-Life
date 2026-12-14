@@ -1,5 +1,15 @@
-Quality of Life 1.12.2 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
+Quality of Life 1.13.0 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
 https://github.com/Hans21223/Sprocket-Quality-of-Life
+
+NEW IN 1.13.0
+- Consistent F9 drawing sheet sizing (dual-axis scaling, max-scale cap, per-view motion padding, snapped grid/ruler ticks).
+- Clearer, simpler plain-English labels, tooltips, and settings descriptions across QoL.
+- Next thicken edge hotkey (Shift+E) + 1 mm structure W x H x L readout in Precision & Measurements.
+- Live ground clearance (mm/cm) and ground pressure (kPa, kg/cm^2, psi + contact area) in the Tracks panel.
+- Live hover measurements: hovered edge length (mm) and face slope angle (deg) beside the cursor (Mod Options > Selection).
+- Quick Final drive slider inside the Transmission panel's Speed & acceleration section.
+- Mirror rivets with Symmetry (single Ctrl+Z step; toggle in Mod Options > Build assist > Mirror).
+- Fixed F3 Isolate not working for upgrading users whose config still had the old NumpadDivide default.
 
 NEW IN 1.12.2
 - Part visibility (F2 / F3 / F4) replaces Exploded view: F2 hides selected parts (stackable), F3 isolates only the

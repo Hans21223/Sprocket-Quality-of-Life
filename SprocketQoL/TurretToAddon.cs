@@ -28,9 +28,9 @@ public static class InspectorSection
         // This turret plus any other turrets selected alongside it, converted together in one reload.
         var rings = editor.SelectedTurretRings().Prepend(ringVuid).Distinct().ToList();
         Ui.Section(layout, "Turret to Add-on");
-        ui.InfoField("Makes the turret a fixed add-on. Guns, crew and attached parts keep their positions. Loads an unsaved copy; Restore returns to the previous design.", 3);
+        ui.InfoField("Converts this turret into a fixed add-on while keeping guns, crew, and parts in place. Loads an unsaved copy.", 3);
         var tip = new Tip("Make a fixed add-on",
-            "Removes the turret ring and traverse motor, keeping the body as a fixed add-on. Select several turrets to convert them together. Mirror partners convert too. The original design is backed up; save the new copy to keep the result.");
+            "Removes the turret ring and motor and turns the turret into a fixed add-on. Select multiple turrets to convert together (mirror twins convert too).");
         string label = rings.Count == 1 ? "Convert turret to add-on" : $"Convert {rings.Count} turrets to add-ons";
         ui.Button(label, Ui.Callback(() => editor.RequestEdit(rings.Count == 1 ? "Converting turret to add-on" : $"Converting {rings.Count} turrets to add-ons",
             $"{(rings.Count == 1 ? "Turret" : $"{rings.Count} turrets")} converted to add-ons. Save under the new name to keep it.", json =>

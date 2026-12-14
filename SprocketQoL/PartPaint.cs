@@ -218,8 +218,8 @@ public static class PartPaint
         Ui.Section(layout, "Own paint");
         // Cycles: vehicle paint, own paint 1, 2, ... up to one more than in use, then back.
         int next = slot == 0 ? First : slot - First + 1 < Math.Min(used + 1, Last - First + 1) ? slot + 1 : 0;
-        ui.InfoField($"Applies to {parts.Count} selected part{(parts.Count == 1 ? "" : "s")}. Parts using the same paint preset share its colours. Ctrl+Z undoes paint changes.", 2);
-        var tip = new Tip("Choose a paint preset", $"Click to use {(next == 0 ? "vehicle paint" : Name(next))}. Presets can be shared by several parts; changing a preset updates all its parts. A new preset copies Primary paint. Only exterior paint changes; interior paint is preserved. Ctrl+Z undoes changes.");
+        ui.InfoField($"Applies to {parts.Count} selected part{(parts.Count == 1 ? "" : "s")}. Parts sharing a preset update together. Ctrl+Z undoes.", 2);
+        var tip = new Tip("Choose a paint preset", $"Click to switch to {(next == 0 ? "vehicle paint" : Name(next))}. Presets can be shared across parts; interior paint is untouched.");
         ui.Button($"Paint: {(slot == 0 ? "vehicle" : Name(slot))}", Ui.Callback(() => Ui.Guard("Own paint", () =>
         {
             if (editor.CaptureBlocked()) return;

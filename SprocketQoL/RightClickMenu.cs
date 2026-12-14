@@ -119,9 +119,9 @@ public static class RightClickMenu
     }
 
     static string Unavailable(Entry entry) => entry.Submenu == "Set origin"
-        ? entry.Label == "Set origin to the shape's middle" ? "Select one editable shape first." : "Select one editable shape and its points, edges or faces first."
-        : entry.Section.StartsWith("Mesh", StringComparison.Ordinal) ? "Select an editable plate structure first. The tool may also require selected points, edges or faces."
-        : entry.Section == "Add-on" ? "Select a compatible add-on and any target parts first." : "Select compatible parts before running this action.";
+        ? entry.Label == "Set origin to the shape's middle" ? "Select one editable structure first." : "Select an editable structure and some points, edges, or faces first."
+        : entry.Section.StartsWith("Mesh", StringComparison.Ordinal) ? "Select an editable structure first (some tools also need selected points, edges, or faces)."
+        : entry.Section == "Add-on" ? "Select an add-on and target part(s) first." : "Select compatible part(s) first.";
 
     static Selection? CurrentSelection()
     {
@@ -136,7 +136,7 @@ public static class RightClickMenu
         var now = CurrentSelection();
         if (now == null || now.Editor.IsBusy) return;
         if (now.Editor.Pointer != opened.Editor.Pointer || now.Editor.Session != session || !now.Picked.SequenceEqual(opened.Picked))
-        { now.Editor.Say("The selection changed. Open the menu again."); return; }
+        { now.Editor.Say("Selection changed — open the menu again."); return; }
         if (entry.When(now)) entry.Run(now); else now.Editor.Say(Unavailable(entry));
     }
 
@@ -145,7 +145,7 @@ public static class RightClickMenu
         if (!OriginShape(s)) return;
         if (mode == AddonEdits.OriginMode.WholeShapeBounds)
         {
-            s.Editor.RequestLiveEdit("Setting the origin", "Origin moved to the middle of the shape. Restore undoes it.",
+            s.Editor.RequestLiveEdit("Setting origin", "Origin moved to shape centre (use Restore to undo).",
                 json => AddonEdits.PlanOrigin(json, s.Active));
             return;
         }
@@ -166,14 +166,14 @@ public static class RightClickMenu
             positions[i] = HoleQuality.ToNum(vertices[i].position);
             if (selected.Contains(vertices[i].Pointer)) indices.Add(i);
         }
-        if (indices.Count == 0) { s.Editor.Say("Select points, edges or faces before setting the origin."); return; }
+        if (indices.Count == 0) { s.Editor.Say("Select points, edges, or faces first."); return; }
         var shapePointer = s.Shape.Pointer; var meshPointer = mesh.Pointer;
-        s.Editor.RequestLiveEdit("Setting the origin", "Origin moved to the selected geometry. Restore undoes it.", json =>
+        s.Editor.RequestLiveEdit("Setting origin", "Origin moved to selection (use Restore to undo).", json =>
         {
             var now = CurrentSelection();
             if (now == null || !OriginShape(now) || now.Active != s.Active || now.Shape!.Pointer != shapePointer
                 || now.Shape.meshEditor.Mesh.EditMesh.Pointer != meshPointer)
-                throw new Exception("The selected shape changed before its origin could be moved. Try again.");
+                throw new Exception("Selected shape changed before the origin could be moved. Please try again.");
             // The serializer's vertex order must match the captured native list. Never use View's face-traversal IDs.
             return AddonEdits.PlanOrigin(json, s.Active, mode, indices, positions);
         });
@@ -220,6 +220,7 @@ public static class RightClickMenu
         new("Mesh tools (QoL)", "Inset", () => K("inset"), Shape, _ => Keybinds.Press("inset")),
         new("Mesh tools (QoL)", "Extrude along normal", () => K("extrudeNormal"), Shape, s => MeshTools.Extrude(s.Shape!)),
         new("Mesh tools (QoL)", "Bevel", () => K("bevel"), Shape, _ => Keybinds.Press("bevel")),
+        new("Mesh tools (QoL)", "Cycle corner thicken edge", () => K("nextThickenEdge"), Shape, _ => Keybinds.Press("nextThickenEdge")),
         new("Mesh tools (QoL)", "Smooth edge", None, Shape, s => MeshTools.SmoothEdge(s.Shape!)),
         new("Mesh tools (QoL)", "Fillet", None, Shape, s => MeshTools.Fillet(s.Shape!)),
         new("Mesh tools (QoL)", "Bridge selected edges", None, Shape, s => MeshTools.Bridge(s.Shape!)),

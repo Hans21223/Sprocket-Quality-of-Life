@@ -46,11 +46,11 @@ internal static class Updater
             Plugin.ModLog.LogInfo($"QOL_UPDATE up to date: {current} (newest for game {game}: {release?.Version ?? "none"})");
             return $"Up to date ({current}).";
         }
-        string sha = UpdateRules.Sha(await http.GetStringAsync(release.ShaUrl)) ?? throw new InvalidDataException("the release's .sha256 file can't be read");
+        string sha = UpdateRules.Sha(await http.GetStringAsync(release.ShaUrl)) ?? throw new InvalidDataException("the release checksum file (.sha256) could not be read");
         byte[] zip = await http.GetByteArrayAsync(release.ZipUrl);
         var copies = UpdateRules.ManagerCopies(gameRoot);
         UpdateRules.Install(zip, sha, pluginDir, copies);
-        string done = $"Quality of Life {release.Version} is installed: restart Sprocket to use it.";
+        string done = $"Quality of Life {release.Version} installed — restart Sprocket to use it.";
         Plugin.ModLog.LogInfo($"QOL_UPDATE {current} -> {release.Version} ({release.Zip}, SHA-256 checked) into {pluginDir}" + (copies.Count > 0 ? $" and {copies.Count} Mod Manager cop{(copies.Count == 1 ? "y" : "ies")}" : ""));
         Pending = done;
         return done;

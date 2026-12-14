@@ -21,7 +21,8 @@ internal static class MeshSelection
     static readonly SelectionMemory selections = new();
     static SelectionSetStore? library;
     static readonly HashSet<(string Design,long Part,string Geometry)> hydrated=new();
-    sealed record Hover(Vector2 A, Vector2 B, bool Edge, int Ordinal, int Count, int Frame);
+    sealed record Hover(Vector2 A, Vector2 B, bool Edge, int Ordinal, int Count, int Frame, float? LengthMm = null);
+    static GUIStyle? hoverMeasureStyle;
     static Hover? hovered;
     static (Face Face, int Frame)? hoveredFace;
     static EditMesh? sampledMesh;
@@ -227,10 +228,13 @@ internal static class MeshSelection
                 if (hit is { } picked)
                 {
                     var projectedEdge = edges.First(e => e.Id == picked.Id);
-                    hovered = new(new(projectedEdge.A.X, projectedEdge.A.Y), new(projectedEdge.B.X, projectedEdge.B.Y), true,
-                        ordinal, hits.Count, Time.frameCount);
-                    result.edgeIndex = picked.Id;
                     var edge = mesh.edges[picked.Id];
+                    var wa = context.MeshToWorld.MultiplyPoint3x4(edge.v0.position);
+                    var wb = context.MeshToWorld.MultiplyPoint3x4(edge.v1.position);
+                    float? lengthMm = FeedbackQolMath.HoverEdgeLengthMm(new(wa.x, wa.y, wa.z), new(wb.x, wb.y, wb.z));
+                    hovered = new(new(projectedEdge.A.X, projectedEdge.A.Y), new(projectedEdge.B.X, projectedEdge.B.Y), true,
+                        ordinal, hits.Count, Time.frameCount, lengthMm);
+                    result.edgeIndex = picked.Id;
                     result.vertexIndex = (picked.SegmentT <= .5f ? edge.v0 : edge.v1).index;
                     Incident(mesh, context, ref result);
                 }
@@ -267,7 +271,8 @@ internal static class MeshSelection
             || editor.meshEditor.context?.operatorContext?.observer == null) return;
         bool cycling = !unavailable && Plugin.BetterMeshPicking?.Value != false && MeshAssistSettings.CyclePicking?.Value != false
             && editor.meshEditor.SelectType is MeshEditType.Vertex or MeshEditType.Edge;
-        if (MeshAssistSettings.HoverHighlight?.Value == false && !cycling) return;
+        bool measure = Plugin.HoverMeasurements?.Value != false;
+        if (MeshAssistSettings.HoverHighlight?.Value == false && !cycling && !measure) return;
         editor.meshEditor.Sample(editor.operations.XRayEnabled);
     });
 
@@ -284,10 +289,21 @@ internal static class MeshSelection
     static bool HoverBlocked() => DesignEditor.Instance?.IsReady != true || InputShield.Claimed || EditorModal.BlocksInput || QolMenu.IsOpen
         || RightClickMenu.Open || ObjTransfer.BlocksInput || PhotoShot.Capturing || DrawingSheet.Capturing;
 
+    static void DrawMeasureBadge(Vector2 pointer, string text, float yOffset)
+    {
+        hoverMeasureStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+        float width = Math.Max(78, text.Length * 9f + 16f);
+        var box = new Rect(pointer.x + 16, Screen.height - pointer.y + yOffset, width, 24);
+        GUI.Box(box, ""); GUI.Box(box, "");
+        GUI.Label(box, text, hoverMeasureStyle);
+    }
+
     internal static void Draw()
     {
+        bool highlight = MeshAssistSettings.HoverHighlight?.Value != false;
+        bool measure = Plugin.HoverMeasurements?.Value != false;
         bool face = hoveredFace is { } f && Time.frameCount - f.Frame <= 1;
-        if (MeshAssistSettings.HoverHighlight?.Value == false || !face && (hovered is not { } || Time.frameCount-hovered.Frame > 1)
+        if ((!highlight && !measure) || !face && (hovered is not { } || Time.frameCount - hovered.Frame > 1)
             || Event.current.type != EventType.Repaint || HoverBlocked()) return;
         var pointer = Mouse.current?.position.ReadValue();
         if (pointer == null || Ui.PointerOverGameUi()) return;
@@ -296,22 +312,33 @@ internal static class MeshSelection
             if (Hotkeys.Current is { } e && TryMeshFrame(e, out var frame) && Camera.main is { } camera)
             {
                 var corners = HoleQuality.Corners(hoveredFace!.Value.Face, v => v.position);
-                GeometryPreview.DrawWire(camera, corners, new[] { Enumerable.Range(0, corners.Length).ToArray() }, frame, new Color(1, .85f, .2f));
+                if (highlight) GeometryPreview.DrawWire(camera, corners, new[] { Enumerable.Range(0, corners.Length).ToArray() }, frame, new Color(1, .85f, .2f));
+                if (measure && corners.Length >= 3)
+                {
+                    var world = corners.Select(c => { var w = frame.MultiplyPoint3x4(c); return new System.Numerics.Vector3(w.x, w.y, w.z); }).ToArray();
+                    if (FeedbackQolMath.HoverFaceSlopeDegrees(HoleRing.Normal(world)) is { } slope)
+                        DrawMeasureBadge(pointer.Value, $"{slope:0.#}° slope", 14);
+                }
             }
             return;
         }
         var h = hovered!;
-        // GL lines (GeometryPreview): the game's build stripped GUI.DrawTexture and GUIUtility.RotateAroundPivot.
-        Vector2 a = new(h.A.x, h.A.y), b = new(h.B.x, h.B.y);
-        var yellow = new Color(1, .85f, .2f);
-        if (h.Edge) GeometryPreview.DrawScreenLines(new[] { a, b }, yellow);
-        else
+        if (highlight)
         {
-            Vector2 c1 = a + new Vector2(-6, -6), c2 = a + new Vector2(6, -6), c3 = a + new Vector2(6, 6), c4 = a + new Vector2(-6, 6);
-            GeometryPreview.DrawScreenLines(new[] { c1, c2, c2, c3, c3, c4, c4, c1 }, yellow, 2);
+            // GL lines (GeometryPreview): the game's build stripped GUI.DrawTexture and GUIUtility.RotateAroundPivot.
+            Vector2 a = new(h.A.x, h.A.y), b = new(h.B.x, h.B.y);
+            var yellow = new Color(1, .85f, .2f);
+            if (h.Edge) GeometryPreview.DrawScreenLines(new[] { a, b }, yellow);
+            else
+            {
+                Vector2 c1 = a + new Vector2(-6, -6), c2 = a + new Vector2(6, -6), c3 = a + new Vector2(6, 6), c4 = a + new Vector2(-6, 6);
+                GeometryPreview.DrawScreenLines(new[] { c1, c2, c2, c3, c3, c4, c4, c1 }, yellow, 2);
+            }
         }
-        if (h.Count > 1) GUI.Label(new Rect(pointer.Value.x+14,Screen.height-pointer.Value.y+10,245,28),
-            $"{h.Ordinal+1}/{h.Count} targets · {Keybinds.Shown("cycleSelection")} cycles");
+        if (h.Count > 1) GUI.Label(new Rect(pointer.Value.x + 14, Screen.height - pointer.Value.y + 10, 245, 28),
+            $"{h.Ordinal + 1}/{h.Count} targets · {Keybinds.Shown("cycleSelection")} cycles");
+        if (measure && h.Edge && h.LengthMm is { } mm)
+            DrawMeasureBadge(pointer.Value, $"{mm:0.#} mm", h.Count > 1 ? 38 : 14);
     }
 
     static SelectionMemory.Scope Scope(PlateStructureEditor editor, EditMesh mesh)

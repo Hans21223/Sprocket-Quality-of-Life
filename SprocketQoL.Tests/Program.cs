@@ -3,6 +3,7 @@ using SprocketQoL;
 using System.Numerics;
 if (args.Contains("--game-bindings-only")) { GameBindingTests.Run(); return; }
 if (args.Contains("--visibility-only")) { PartVisibilityTests.Run(); return; }
+if (args.Contains("--feedback-only")) { FeedbackQolTests.Run(); return; }
 if (args.Contains("--origin-only")) { OriginTests.Run(); return; }
 if (args.Contains("--update-only")) { UpdateTests.Run(); return; }
 if (args.Contains("--photo-only")) { PhotoOutputTests.Run(); return; }
@@ -30,6 +31,7 @@ if (args.Contains("--turret-only")) { TurretDriveTests.Run(); return; }
 if (args.Contains("--clipboard-only")) { SprocketQoL.Tests.ClipboardTests.Run(); return; }
 GameBindingTests.Run();
 PartVisibilityTests.Run();
+FeedbackQolTests.Run();
 OriginTests.Run();
 TurretDriveTests.Run();
 NativeHookAbiTests.Run();

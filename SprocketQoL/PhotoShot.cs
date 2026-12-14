@@ -87,7 +87,7 @@ internal static class PhotoShot
                 else
                 {
                     Plugin.ModLog.LogError($"QOL_PHOTO not saved: {shotError?.ToString() ?? "the frame never came"}");
-                    DesignEditor.Instance?.Say("Photo not saved: " + (shotError?.Message ?? "the frame never came"), 6);
+                    DesignEditor.Instance?.Say("Photo failed: " + (shotError?.Message ?? "no frame captured"), 6);
                 }
             }
         }

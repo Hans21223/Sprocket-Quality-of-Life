@@ -90,7 +90,7 @@ internal static class IsolateView
         switch (result)
         {
             case PartVisibilityState.IsolateResult.NoOp:
-                editor.Say("Select the parts to keep in view first.", 4);
+                editor.Say("Select the parts you want to isolate first.", 4);
                 return;
             case PartVisibilityState.IsolateResult.NothingToHide:
                 editor.Say("Nothing else to hide.", 3);
@@ -105,7 +105,7 @@ internal static class IsolateView
                 try { ApplyHidden(editor); }
                 catch { Show(); throw; }
                 next = Time.unscaledTime + .5f;
-                editor.Say($"Showing only the selected parts. {Keybinds.Shown("isolate")} or {Keybinds.Shown("showAllParts")} shows the rest.", 5);
+                editor.Say($"Isolated selected parts. Press {Keybinds.Shown("isolate")} or {Keybinds.Shown("showAllParts")} to show all.", 5);
                 return;
         }
     }

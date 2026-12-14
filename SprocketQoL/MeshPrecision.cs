@@ -217,7 +217,7 @@ public static partial class MeshTools
     static void DrawPrecision(PlateStructureEditor editor,Panel layout,InspectorUi ui)
     {
         Ui.Section(layout,"Precision and measurements");
-        ui.ToggleField("Measurements",selectionMeasures,Ui.BoolCallback(v=>selectionMeasures=v),"Selected point distance, total edge length and angle between two faces. Overlay uses the edited part's native transform.");
+        ui.ToggleField("Measurements",selectionMeasures,Ui.BoolCallback(v=>selectionMeasures=v),"Show selected point distance, total edge length, and angle between two faces using the part's orientation.");
         ui.InfoField(selectionReport,5);
         ui.Slider("Target length (mm)",exactLengthMm,1,10000,Ui.FloatCallback(v=>exactLengthMm=MathF.Round(v)));
         ui.Button("Set two-point length",Ui.Callback(()=>SetSelectionLength(editor)),new("Exact distance","Select exactly two points. The point with the lower mesh index stays fixed. The other moves along their current line. Mirror and Ctrl+Z apply."));
@@ -234,24 +234,48 @@ public static partial class MeshTools
         ui.Button("Falloff: "+proportionalFalloff,Ui.Callback(()=> {proportionalFalloff=(PrecisionGeometry.FalloffShape)(((int)proportionalFalloff+1)%4);editor.RequestRedraw();}),new("Falloff","Smooth, Linear, Sharp or Constant influence. Applies to the next transform."));
 
         Ui.Section(layout,"Mesh health");
-        ui.Button("Inspect this mesh",Ui.Callback(()=>InspectMesh(editor)),new("Mesh health","Reports open borders, non-manifold edges, duplicate points, collapsed faces and invalid faces. Open borders can be intentional. Inspection does not change the shape."));
+        ui.Button("Inspect this mesh",Ui.Callback(()=>InspectMesh(editor)),new("Mesh health","Checks for open borders, broken/overlapping edges, duplicate points, collapsed faces, and invalid faces. Does not modify the shape."));
         if(health is { } h&&healthMesh==editor.meshEditor.Mesh?.EditMesh?.Pointer)
         {
-            ui.InfoField($"{h.Vertices} points · {h.Edges} edges · {h.Faces} faces\n{h.OpenEdges} open edges · {h.NonManifoldEdges} non-manifold\n{h.DuplicatePoints} duplicate points · {h.DegenerateFaces} collapsed · {h.InvalidFaces} invalid faces",4);
-            ui.Button("Select reported points",Ui.Callback(()=>SelectMeshProblems(editor)),new("Select problems","Selects the reported duplicate/invalid/non-manifold points. Review them before using the native Merge or Delete commands."));
+            ui.InfoField($"{h.Vertices} points · {h.Edges} edges · {h.Faces} faces\n{h.OpenEdges} open edges · {h.NonManifoldEdges} overlapping\n{h.DuplicatePoints} duplicate points · {h.DegenerateFaces} collapsed · {h.InvalidFaces} invalid faces",4);
+            ui.Button("Select reported points",Ui.Callback(()=>SelectMeshProblems(editor)),new("Select problems","Selects the reported duplicate, invalid, or broken-edge points so you can review them before merging or deleting."));
         }
-        ui.Button("Weld selected duplicate points",Ui.Callback(()=>WeldSelectedDuplicates(editor)),new("Weld duplicates","Select the seam points to join. Only selected duplicates within 0.01 mm are welded; collapsed or non-manifold results are refused. Hover to see the result; Ctrl+Z undoes it."));    }
+        ui.Button("Weld selected duplicate points",Ui.Callback(()=>WeldSelectedDuplicates(editor)),new("Weld duplicates","Joins selected duplicate seam points within 0.01 mm. Refuses edits that would break the mesh. Ctrl+Z undoes."));    }
     internal static void TickPrecision()
     {
         if(!selectionMeasures||Time.unscaledTime<nextSelectionMeasure||Hotkeys.Current is not { } e||e.meshEditor.Mesh?.EditMesh is not { } mesh) return;
         nextSelectionMeasure=Time.unscaledTime+.25f;
         // Only the selected elements are read (review WF-05: this read and stored the whole shape 4 times a second).
         var picked=Selected(mesh);var points=picked.Points;
-        if(points.Count==0) { selectionReport="Select two points for distance, edges for length, or two faces for angle.";return; }
         bool frame=MeshSelection.TryMeshFrame(e,out var matrix);
         Num At(Vertex vertex) { var p=vertex.position;if(!frame)return new(p.x,p.y,p.z);var w=matrix.MultiplyPoint3x4(p);return new(w.x,w.y,w.z); }
+        var lines=new List<string>();
+        // #2: Overall structure dimensions at 1 mm precision.
+        if (e.Component?.VehicleObject is { } vo)
+        {
+            Bounds? structBox = null;
+            foreach (var r in vo.GetComponentsInChildren<Renderer>())
+            {
+                if (!r.gameObject.activeInHierarchy || !GeometryRenderer(r) || !Drawn(r)) continue;
+                structBox = Grow(structBox, WorldBox(r));
+            }
+            if (structBox is { } sb)
+            {
+                string dim = FeedbackQolMath.FormatStructureSizeMm(sb.size.x, sb.size.y, sb.size.z);
+                if (dim.Length > 0) lines.Add($"Structure (W×H×L): {dim}");
+            }
+            if (vo.GUID == Conversion.CompartmentGuid && GroundClearanceText() is { Length: > 0 } clearance)
+                lines.Add($"Ground clearance: {clearance}");
+        }
+        if(points.Count==0)
+        {
+            lines.Add("Select two points for distance, edges for length, or two faces for angle.");
+            string idleReport = string.Join("\n", lines);
+            if (selectionReport != idleReport) { selectionReport = idleReport; e.RequestRedraw(); }
+            return;
+        }
         var measured=points.Select(At).ToArray();var min=measured.Aggregate(Num.Min);var max=measured.Aggregate(Num.Max);var size=max-min;
-        var lines=new List<string> { $"{points.Count} points · size {size.X*1000:0.##} × {size.Y*1000:0.##} × {size.Z*1000:0.##} mm" };
+        lines.Add($"{points.Count} points · size {size.X*1000:0.#} × {size.Y*1000:0.#} × {size.Z*1000:0.#} mm");
         if(points.Count==2) lines.Add($"Distance: {Num.Distance(measured[0],measured[1])*1000:0.###} mm");
         if(picked.Edges.Count>0) lines.Add($"Selected edges: {picked.Edges.Sum(edge=>Num.Distance(At(edge.A),At(edge.B)))*1000:0.###} mm total");
         if(picked.Faces.Count==2)

@@ -182,9 +182,42 @@ public static class GearSpeeds
         var summary = string.Join(" | ", text.Split('\n').Where(l => !l.StartsWith("Gear")));
         if (summary != shown) { shown = summary; Plugin.ModLog.LogInfo($"{Title}: {shown}"); }
         Ui.Section(layout, Title);
+        // #6: Quick final-drive ratio access directly in the transmission panel.
+        if (gearbox != null)
+        {
+            var (_, _, tracks) = Drivetrain(gearbox, engine);
+            if (tracks.Count > 0)
+            {
+                float current = FeedbackQolMath.ClampFinalDrive(tracks[0].BlueprintSlot.Blueprint.FinalDriveRatio);
+                ui.Slider("Final drive", current, 0.5f, 10f, Ui.FloatCallback(v => SetFinalDrive(tracks, v)));
+            }
+        }
         // The shared drawer accounts for the current inspector width.
         ui.InfoField(text, text.Split('\n').Length);
     }
+
+    static void SetFinalDrive(List<TrackAssembly> tracks, float value) => Ui.Guard("Final drive", () =>
+    {
+        float clamped = FeedbackQolMath.ClampFinalDrive(value);
+        bool changed = false;
+        foreach (var t in tracks)
+        {
+            if (t?.BlueprintSlot?.HasBlueprint != true) continue;
+            if (MathF.Abs(t.BlueprintSlot.Blueprint.FinalDriveRatio - clamped) > 1e-4f)
+            {
+                t.BlueprintSlot.Blueprint.FinalDriveRatio = clamped;
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        predictionKey = null;
+        accelKey = null;
+        if (transmissionPanel != null)
+        {
+            if (IsDragging()) pendingGearsRedraw = transmissionPanel;
+            else transmissionPanel.RequestRedraw();
+        }
+    });
 
     // Each track's behaviour as a drive starts, for the drive recorder.
     [HarmonyPostfix, HarmonyPatch(typeof(TrackAssembly), nameof(TrackAssembly.EnableBehaviour))]

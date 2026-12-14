@@ -82,23 +82,23 @@ internal static class GameControlBindings
         ui.Header("Game controls");
         if (groups.Length == 0)
         {
-            ui.InfoField("No native keyboard or mouse-button controls are available here. Open Settings while in the builder or driving to include those controls.", 3);
+            ui.InfoField("No game controls are loaded here. Open Settings while in the builder or driving to rebind them.", 3);
             return;
         }
         ui.InfoField(capture is { } waiting
-            ? waiting.Candidate != null ? "Release the chosen key or mouse button to finish."
-              : waiting.Armed ? "Press one physical key or mouse button. Esc cancels. Modifier keys can be bound on their own."
+            ? waiting.Candidate != null ? "Release the key or mouse button to confirm."
+              : waiting.Armed ? "Press a key or mouse button (Esc cancels). Modifier keys can be bound alone."
               : "Release all keys and mouse buttons, then press the new control."
-            : "Changes use the game's Apply, Cancel and Accept buttons. Edit each part of a chord or movement composite separately; pointer movement and analog axes stay unchanged.", 3);
+            : "Uses the game's Apply, Accept, and Cancel buttons. Multi-key controls are edited one part at a time.", 3);
         groupIndex = Math.Clamp(groupIndex, 0, groups.Length - 1);
         string group = groups[groupIndex];
         var groupRows = rows.Where(r => r.Group == group).ToArray();
         int pages = Math.Max(1, (groupRows.Length + 7) / 8);
         page = Math.Clamp(page, 0, pages - 1);
         ui.ColumnCount = 3;
-        Button(ui, "Previous group", "Previous controls", "Browse the previous action map.", () => { Stop(); groupIndex = (groupIndex + groups.Length - 1) % groups.Length; page = 0; Repaint(); });
-        Button(ui, $"{groupIndex + 1}/{groups.Length}: {group}", "Controls group", "Browse the next action map.", () => { Stop(); groupIndex = (groupIndex + 1) % groups.Length; page = 0; Repaint(); });
-        Button(ui, $"Page {page + 1}/{pages} — next", "More controls", "Eight binding slots per page.", () => { Stop(); page = (page + 1) % pages; Repaint(); });
+        Button(ui, "Previous group", "Previous controls", "Show previous control group.", () => { Stop(); groupIndex = (groupIndex + groups.Length - 1) % groups.Length; page = 0; Repaint(); });
+        Button(ui, $"{groupIndex + 1}/{groups.Length}: {group}", "Controls group", "Show next control group.", () => { Stop(); groupIndex = (groupIndex + 1) % groups.Length; page = 0; Repaint(); });
+        Button(ui, $"Page {page + 1}/{pages} — next", "More controls", "Show next page of controls.", () => { Stop(); page = (page + 1) % pages; Repaint(); });
         ui.ColumnCount = 4;
         foreach (var row in groupRows.Skip(page * 8).Take(8))
         {
@@ -107,12 +107,12 @@ internal static class GameControlBindings
             string clashes = Conflicts(row, rows);
             ui.InfoField(row.Label, 1);
             Button(ui, capture?.Row == row ? "Waiting..." : shown, row.Label,
-                $"Default: {binding.path}. {clashes}Click to capture one physical key or mouse button. Composite parts are edited individually.", () =>
+                $"Default: {binding.path}. {clashes}Click to bind a key or mouse button.", () =>
                 {
                     BeginCapture(menu, row);
                 });
-            Button(ui, "Clear", "Clear " + row.Label, "Leaves only this binding slot unbound. Other bindings for this action remain unchanged.", () => Change(row, ""));
-            Button(ui, "Reset", "Reset " + row.Label, "Removes only this slot's override and restores its native default.", () => Change(row, null));
+            Button(ui, "Clear", "Clear " + row.Label, "Unbind this slot only.", () => Change(row, ""));
+            Button(ui, "Reset", "Reset " + row.Label, "Reset this slot to its default.", () => Change(row, null));
         }
         ui.ColumnCount = 1;
         if (message.Length != 0) ui.InfoField(message, 2);

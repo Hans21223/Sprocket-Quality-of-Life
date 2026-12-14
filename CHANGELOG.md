@@ -1,3 +1,14 @@
+# Quality of Life 1.13.0
+
+- **Consistent drawing sheet sizing (F9):** constrains both sheet width and height, caps max scale so compact vehicles and the 1 m ruler stay proportional, isolates motion-arc padding per view, snaps scale for crisp grid/ruler ticks, aligns view labels and dimensions cleanly, and filters non-geometry renderers out of bounds.
+- **Clearer UI text:** rewrote tooltips, settings descriptions, status messages, and panel labels into shorter, easier-to-understand plain English (all existing config keys preserved).
+- **Next thicken edge hotkey (`Shift+E`) + 1 mm structure size:** cycle a selected corner's thicken edge from the keyboard, and view the active structure's overall `W × H × L` in whole millimetres in Precision & Measurements.
+- **Live ground clearance & ground pressure:** shows hull-belly-to-track ground clearance (mm/cm) and nominal ground pressure (`kPa`, `kg/cm²`, `psi` + total track contact area in `m²`) in the Tracks panel (and ground clearance on the hull panel).
+- **Live hover measurements:** shows hovered edge length (mm) and hovered face slope angle (°) next to the cursor in freeform mode (toggle in Mod Options > Selection).
+- **Quick final-drive slider:** adjust the tracks' final drive ratio directly inside the Transmission panel's Speed & acceleration section.
+- **Mirror rivets with Symmetry:** adding, moving, or deleting rivets with Mirror on mirrors the edit onto the opposite side in the same Ctrl+Z step (toggle in Mod Options > Build assist > Mirror).
+- **Fixed F3 Isolate keybind on upgrade:** automatically migrates legacy `isolate = NumpadDivide` configs to `F3` so upgrading users get `F3` working immediately without resetting custom binds.
+
 # Quality of Life 1.12.2
 
 - **Part visibility (F2 / F3 / F4) replaces Exploded view:** removed Exploded view (F2 / F3 / F4) and replaced it with non-destructive part visibility controls that never move part transforms: **F2** hides selected parts (stackable), **F3** isolates only the selected parts (press again to toggle off), and **F4** shows all hidden parts.

@@ -56,6 +56,13 @@ static class PartVisibilityTests
         Check(MathF.Abs(PartVisibilityState.OpacityAlpha(25f) - 0.25f) < 1e-6f, "25% maps to 0.25 alpha");
         Check(MathF.Abs(PartVisibilityState.OpacityAlpha(100f) - 1f) < 1e-6f, "100% maps to 1.0 alpha");
 
+        // 5. Legacy isolate keybind migration (NumpadDivide -> F3)
+        Check(PartVisibilityState.MigrateIsolateKey("NumpadDivide") == "F3", "migrates legacy NumpadDivide to F3");
+        Check(PartVisibilityState.MigrateIsolateKey("numpaddivide") == "F3", "migration is case-insensitive");
+        Check(PartVisibilityState.MigrateIsolateKey("F3") == "F3", "F3 stays F3");
+        Check(PartVisibilityState.MigrateIsolateKey("Ctrl+H") == "Ctrl+H", "custom user keybind preserved");
+        Check(PartVisibilityState.MigrateIsolateKey("") == "", "blank (unbound) stays blank");
+
         Console.WriteLine($"PART_VISIBILITY_TESTS_OK {checks}");
     }
 }

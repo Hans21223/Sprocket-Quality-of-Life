@@ -191,7 +191,7 @@ internal static class WorkshopLibrary
             }
             row++;
         }
-        if (list.Length == 0) NativeUi.Label(font, rows.transform, "No entries yet. Save a named group, copy some parts, or make a checkpoint.", 22, 12, 1010, 55, 18);
+        if (list.Length == 0) NativeUi.Label(font, rows.transform, "Nothing here yet. Save a preset, copy some parts, or create a checkpoint.", 22, 12, 1010, 55, 18);
         RowClick("Previous", 22, 307, 145, () => { page--; redrawRows = true; });
         NativeUi.Label(font, rows.transform, $"Page {page + 1} / {pages}  ·  {list.Length} entries", 185, 313, 480, 25, 16);
         RowClick("Next", 880, 307, 155, () => { page++; redrawRows = true; });
@@ -233,7 +233,7 @@ internal static class WorkshopLibrary
                 Delete(() => WorkshopStorage.DeletePart(selected, tab == 2));
             }
         }
-        NativeUi.Label(font, rows.transform, message.Length > 0 ? message : tab == 3 ? "Recovery writes a new vehicle file. Pinned checkpoints are preserved during backup cleanup." : tab == 4 ? "Select a structure before opening this tab. Selection sets are kept for this design session and checked against mesh topology before recall." : tab == 2 ? "The 30 most recent distinct copied groups are kept across game sessions. Save favourites to Saved parts." : tab == 1 ? "Save copied groups for reuse on other designs. Select a destination part before opening the workshop to paste onto it." : "Preferences are saved across sessions. Named presets affect only their registered tool group.", 22, 414, 1013, 72, 16);
+        NativeUi.Label(font, rows.transform, message.Length > 0 ? message : tab == 3 ? "Recovery saves a new vehicle file. Pinned checkpoints are never auto-deleted." : tab == 4 ? "Select a structure first. Saved selections stay for this session and are verified against the current mesh before restoring." : tab == 2 ? "Keeps your 30 most recent copied part groups across sessions. Save favourites to Saved parts." : tab == 1 ? "Save copied part groups to reuse on other designs. Select a target part before opening Workshop to paste onto it." : "Tool settings save automatically. Presets save and restore groups of settings.", 22, 414, 1013, 72, 16);
     }
 
     static void Delete(Func<bool> delete) => RowClick(confirmDelete == selected ? "Confirm delete" : "Delete selected", 724, 359, 311, () =>

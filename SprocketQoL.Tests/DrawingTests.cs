@@ -203,7 +203,36 @@ static class DrawingTests
         Check(Drawing.FitScale(100, big, 6, 16384, 40_000_000) == 100, "a design that fits keeps its scale");
         Check(Drawing.FitScale(100, new[] { (float.NaN, 1f) }, 6, 16384, 40_000_000) == null && Drawing.FitScale(100, big, 9000, 16384, 40_000_000) == null,
             "bad sizes, or pads that alone are too big, are refused");
-        Console.WriteLine("DRAWING_TESTS_OK: cube edges, hidden box, clip, steep walls, outline, clean part contours, suppressed seams/facets/noise, PNG, view budget");
+
+        // Consistent sheet layout planning across vehicle sizes, motion overlays, and wide dimension labels.
+        static (float Across, float High)[] BoxExtents(float x, float y, float z) =>
+            new[] { (z, x), (x, y), (z, y), (x, y) }; // top, front, side, rear
+        bool[] noMotion = { false, false, false, false };
+        foreach (var (name, x, y, z) in new[] { ("standard", 3f, 2.5f, 6f), ("tankette", 1.2f, 1.2f, 1.5f), ("tower", 1f, 10f, 1f), ("huge", 15f, 12f, 30f) })
+        {
+            var plan = Drawing.PlanSheet(BoxExtents(x, y, z), noMotion, 16384, 40_000_000);
+            Check(plan != null, $"{name}: produces a valid sheet plan");
+            Check(plan!.Scale > 0 && plan.Scale <= Drawing.MaxSheetScale, $"{name}: scale capped within MaxSheetScale ({plan.Scale})");
+            if (plan.Scale >= 20f) Check(plan.Scale % 20f == 0f, $"{name}: scale {plan.Scale} snaps to multiple of 20 for exact 0.25m grid & 10cm ruler");
+            int leftW = Math.Max(plan.Sizes[0].Width, plan.Sizes[2].Width), rightW = Math.Max(plan.Sizes[1].Width, plan.Sizes[3].Width);
+            int totalW = leftW + 100 + rightW;
+            Check(totalW <= Drawing.TargetSheetWidth + 8, $"{name}: view columns stay within TargetSheetWidth ({totalW})");
+            Check(plan.Scale <= leftW + 100 + rightW, $"{name}: 1 m ruler fits comfortably inside sheet width");
+        }
+        // Motion isolation: turret arc on top view (0) only pads view 0, not front/rear/side.
+        var motionExtents = new[] { (8f, 8f), (3f, 2.5f), (6f, 2.5f), (3f, 2.5f) };
+        var motionPlan = Drawing.PlanSheet(motionExtents, new[] { true, false, false, false }, 16384, 40_000_000);
+        Check(motionPlan != null, "motion plan succeeds");
+        Check(motionPlan!.Pads[0] == Drawing.MotionViewPad && motionPlan.Pads[1] == Drawing.BaseViewPad && motionPlan.Pads[2] == Drawing.BaseViewPad && motionPlan.Pads[3] == Drawing.BaseViewPad,
+            "motion padding applies only to views with motion overlays");
+        int motionW = Math.Max(motionPlan.Sizes[0].Width, motionPlan.Sizes[2].Width) + 100 + Math.Max(motionPlan.Sizes[1].Width, motionPlan.Sizes[3].Width);
+        Check(motionW <= Drawing.TargetSheetWidth + 8, $"motion sheet width stays within TargetSheetWidth ({motionW})");
+        // Wide dimension text expands DimLeft so it never clips into the margin.
+        int wideText = Drawing.TextWidth("123.45 m", 4);
+        var widePlan = Drawing.PlanSheet(BoxExtents(123.45f, 10f, 50f), noMotion, 16384, 40_000_000, wideText);
+        Check(widePlan != null && widePlan.DimLeft >= 50 + 12 + 10 + wideText + 16, "wide dimension label expands DimLeft cleanly");
+
+        Console.WriteLine("DRAWING_TESTS_OK: cube edges, hidden box, clip, steep walls, outline, clean part contours, suppressed seams/facets/noise, PNG, view budget, sheet layout");
     }
 
     static int FindChunk(byte[] png, string type, out int length)

@@ -63,4 +63,8 @@ internal sealed class PartVisibilityState
     internal static bool IsGhostMode(float percent) => ClampOpacity(percent) > 0f;
 
     internal static float OpacityAlpha(float percent) => ClampOpacity(percent) / 100f;
+
+    /// Upgrades the pre-1.12.2 default isolate binding ("NumpadDivide") to "F3" so upgrading users get F3 automatically.
+    internal static string MigrateIsolateKey(string? current) =>
+        string.Equals(current?.Trim(), "NumpadDivide", StringComparison.OrdinalIgnoreCase) ? "F3" : (current ?? "");
 }

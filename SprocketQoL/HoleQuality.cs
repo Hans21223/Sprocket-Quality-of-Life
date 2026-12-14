@@ -511,7 +511,7 @@ public static class HoleQuality
         if (ui == null || __instance.TryCast<FreeformPlateStructureEditor>() == null) return; // Create Hole is a freeform tool
         lastEditor = __instance;
         Ui.Section(layout, "Hole quality");
-        ui.InfoField("Faces mode: touching faces get one hole through them,\nor one each with Hole per face. Ctrl+Z undoes it all.", 2);
+        ui.InfoField("Faces mode: touching faces get one shared hole, or enable 'Hole per face'. Ctrl+Z undoes.", 2);
         ui.ToggleField("Hole per face", holePerFace, Ui.BoolCallback(v => holePerFace = v),
             "On: every selected face gets its own hole. Off: selected faces that touch and lie flat together get one hole through the area they make.");
         ui.Slider("Circle segments", segments, 4, 96, Ui.FloatCallback(v => segments = (int)Math.Round(v)));
@@ -519,10 +519,10 @@ public static class HoleQuality
         {
             cardinalPoints = !cardinalPoints;
             __instance.RequestRedraw();
-        }), new Tip("Hole ring alignment", "Cardinal points puts a vertex at the top, bottom, left and right with a segment count divisible by four (such as 32). Flat sides keeps QoL's previous half-segment rotation. Applies to new holes."));
+        }), new Tip("Hole ring alignment", "Cardinal points places vertices at top, bottom, left, and right (when segments divide by 4). Flat sides rotates the ring by half a segment."));
         // Applied in HoleRing.Fit, never through the game's CreateHoleOp.HoleRadiusScale: see there.
         ui.Slider("Relative size (%)", sizePercent, 10, 300, Ui.FloatCallback(v => sizePercent = (int)Math.Round(v)));
-        var tip = new Tip("Surrounding faces", "Click to cycle the faces around the hole. Fewest points uses the circle and existing corners. Light fill adds a few points so no faces are long and thin. Smooth fill adds a ring of quads round the hole and more points for even faces. Original triangle fan uses the game's layout. The circle stays inside the selected face.");
+        var tip = new Tip("Surrounding faces", "Choose how faces are built around the hole: Fewest points, Light fill, Smooth fill (quad ring), or Original triangle fan.");
         // The panel only redraws when asked, so ask, or the button would keep showing the old choice.
         ui.Button(FillNames[holeFill], Ui.Callback(() => { holeFill = (holeFill + 1) % FillNames.Length; __instance.RequestRedraw(); }), tip);
     });

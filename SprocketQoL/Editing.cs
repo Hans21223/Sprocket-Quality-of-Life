@@ -1037,8 +1037,8 @@ public static class RestoreSection
         var ui = Ui.Drawer(layout);
         if (editor == null || ui == null || !editor.CanRestore || editor.LastEditedPart != (int)__instance.Component.VehicleObject.VUID) return;
         Ui.Section(layout, "Undo last Quality of Life edit");
-        ui.InfoField("Returns to the snapshot before the last QoL reload. Changes made since then are discarded.", 2);
-        var tip = new Tip("Restore previous design", "Reloads the complete design snapshot from before the last Quality of Life operation that reloaded the vehicle, such as turret conversion, repair or paste. Any later edits are discarded. Use Ctrl+Z for ordinary mesh edits instead.");
+        ui.InfoField("Reloads the backup saved before the last full-vehicle QoL edit. Later changes will be lost.", 2);
+        var tip = new Tip("Restore previous design", "Restores the design from before the last QoL action that reloaded the vehicle (such as turret conversion or repair). Use Ctrl+Z for normal mesh edits.");
         ui.Button("Restore previous design", Ui.Callback(editor.RequestRestore), tip);
     });
 }

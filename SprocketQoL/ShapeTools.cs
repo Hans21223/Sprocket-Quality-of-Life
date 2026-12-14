@@ -35,10 +35,10 @@ public static class ShapeTools
         }
 
         Ui.Section(layout, "Scatter add-ons over this");
-        if (others.Count == 0) ui.InfoField("Like Blender's particles: select the add-ons to scatter (a leaf, a stone; several kinds mix), then this part last.", 2);
+        if (others.Count == 0) ui.InfoField("Select add-ons to scatter (e.g. leaves, stowage), then select this target part last.", 2);
         else
         {
-            ui.InfoField($"Copies of the {others.Count} selected add-on{(others.Count == 1 ? "" : "s")} land at random on this part, each standing on the face as it stands on flat ground.", 2);
+            ui.InfoField($"Randomly places copies of the {others.Count} selected add-on{(others.Count == 1 ? "" : "s")} across this part's surface.", 2);
             ui.Slider("Copies", scatterCount, 1, AddonEdits.MaxScatter, Ui.FloatCallback(v => scatterCount = (int)Math.Round(v)));
             ui.ToggleField("Faces up only", scatterUp, Ui.BoolCallback(v => scatterUp = v),
                 "On: copies land only where this part's faces look up (a deck, a roof), as leaves fall. Off: on every face, sides and underneath too.");
@@ -50,7 +50,7 @@ public static class ShapeTools
         Ui.Section(layout, "Boolean with this add-on");
         var targets = editor.SelectedParts().Where(v => v != addon).ToList();
         string what = targets.Count == 0 ? "the shape it sits on" : $"{targets.Count} selected part{(targets.Count == 1 ? "" : "s")}";
-        ui.InfoField($"Like Blender's Boolean, with {what}: cut it (difference), keep only the overlap (intersect), join it with this add-on (union) or slice it in two. The add-on must overlap it. Ctrl+Z undoes a cut; Restore undoes a slice.", 3);
+        ui.InfoField($"Boolean operations with {what}: cut a hole, keep only the overlap, join into one shape, or slice in two. Parts must overlap.", 3);
         // Labels fit the game's label column (about 14 characters); the tooltip says the rest.
         ui.ToggleField("Keep cutter", keepCutter, Ui.BoolCallback(v => keepCutter = v),
             "Keep the cutting add-on. Off: removes this add-on after cutting. On: keeps it so you can move it and cut again.");
@@ -79,7 +79,7 @@ public static class ShapeTools
             "Splits the one shape this add-on overlaps along the add-on's surface: the shape keeps what's outside, and a new add-on in the same place gets what's inside, both closed by the add-on's surface. Keep cutter keeps this add-on. Restore undoes it."));
 
         Ui.Section(layout, "Drape as cloth");
-        ui.InfoField("Turns this add-on into a cloth sheet as wide and long as its top, dropped onto the vehicle until it settles: a tarp, a cover, a camouflage net. Place it above where it should land first.", 3);
+        ui.InfoField("Drops this add-on like cloth onto the vehicle (great for tarps, covers, or camo nets). Position it above the target first.", 3);
         ui.Slider("Spacing (cm)", clothCell * 100, 5, 25, Ui.FloatCallback(v => { clothCell = MathF.Round(v) / 100; __instance.RequestRedraw(); }));
         ui.Slider("Stiffness (%)", clothStiffness * 100, 2, 100, Ui.FloatCallback(v => clothStiffness = MathF.Round(v) / 100));
         ui.ToggleField("Net", clothNet, Ui.BoolCallback(v => { clothNet = v; __instance.RequestRedraw(); }),
@@ -96,7 +96,7 @@ public static class ShapeTools
         {
             landsOn = (AddonEdits.LandsOn)(((int)landsOn + 1) % LandsOnNames.Length);
             __instance.RequestRedraw();
-        }), new Tip("Lands on", "Click to cycle. Everything: every other plate catches it. Only the selected parts: select the parts it should lie on, then this add-on last. All but the selected parts: it falls through them (an antenna, a gun barrel). A mirror twin counts with its partner."));
+        }), new Tip("Lands on", "Choose what catches the cloth: Everything, Only selected parts (select targets, then cloth last), or All except selected parts."));
         ui.Button(clothNet ? "Drape as a net" : "Drape as cloth", Ui.Callback(() => Drape(addon)), new Tip("Drape as cloth",
             "The add-on's top becomes a sheet of points that falls onto the hull, turret and add-ons below and settles; hatches, periscopes, wheels, tracks and other parts catch it as boxes around them. Closer points follow shapes better but make more faces and take longer; a stiffer sheet bends less over edges. The settled sheet replaces the add-on's shape, thin (10 mm at most). As a net, Holes sets how big each hole is, down to 2 mm: the sheet still drapes at its spacing, then each of its cells is cut into smaller ones. Very small holes only fit a small add-on (the game's limit per part). A mirrored add-on drapes on both sides. Ctrl+Z undoes it."));
 

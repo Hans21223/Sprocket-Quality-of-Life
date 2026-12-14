@@ -85,10 +85,10 @@ internal static class QolMenu
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
         panel = rect.gameObject;
         panel.AddComponent<UnityEngine.UI.Image>().color = new Color(0.08f, 0.09f, 0.105f, 1);
-        NativeUi.Label(font, panel.transform, "Quality of Life: keys", 22, 12, 600, 30, 24);
+        NativeUi.Label(font, panel.transform, "Quality of Life — Keybindings", 22, 12, 600, 30, 24);
         NativeUi.Click(font, keep, panel.transform, "Reset all", 640, 12, 150, 32, () => { foreach (var b in Keybinds.All) Keybinds.Reset(b.Id); rebuild = true; });
         NativeUi.Click(font, keep, panel.transform, $"Close ({Keybinds.Shown("menu")} / Esc)", 800, 12, 180, 32, Close);
-        hint = NativeUi.Label(font, panel.transform, "Click a key to change it, then press the new key (with Ctrl, Shift or Alt if wanted).", 22, 50, 960, 24, 15);
+        hint = NativeUi.Label(font, panel.transform, "Click any key to rebind it, then press the new key (add Ctrl, Shift, or Alt if wanted).", 22, 50, 960, 24, 15);
         float y = 80;
         int pageCount = Math.Max(1, (Keybinds.All.Length + KeysPerPage - 1) / KeysPerPage);
         keyPage = Math.Clamp(keyPage, 0, pageCount - 1);
@@ -114,12 +114,12 @@ internal static class QolMenu
         foreach (var (id, label) in keyLabels)
         {
             if (label == null) continue;
-            label.text = id == capturing ? "press a key..." : Keybinds.Shown(id) + (used.Contains(id) ? "   (also used)" : "");
+            label.text = id == capturing ? "Press a key..." : Keybinds.Shown(id) + (used.Contains(id) ? "  (shared)" : "");
             label.color = id == capturing ? new Color(1f, 0.85f, 0.3f) : used.Contains(id) ? new Color(1f, 0.45f, 0.4f) : new Color(0.93f, 0.93f, 0.92f);
         }
         if (hint != null)
-            hint.text = capturing != null ? "Press the new key (with Ctrl, Shift or Alt if wanted). Esc cancels, Backspace leaves it without a key."
-                                          : "Click a key to change it, then press the new key. Saved at once (BepInEx\\config, [Keybinds]).";
+            hint.text = capturing != null ? "Press the new key (with Ctrl, Shift, or Alt if wanted). Esc cancels; Backspace clears."
+                                          : "Click any key to rebind it. Changes save automatically.";
     }
 
     /// The next key pressed becomes the waiting action's, with the modifiers held.

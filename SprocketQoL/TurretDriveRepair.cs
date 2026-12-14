@@ -20,8 +20,8 @@ public static class TurretDriveRepair
         var ui = Ui.Drawer(layout);
         if (editor == null || ui == null) return;
         Ui.Section(layout, "Mirrored turret drives");
-        ui.InfoField("Reconnects mirrored turrets to their own motors. Checks every mirrored pair in the vehicle. Loads an unsaved copy; Restore undoes the repair.", 3);
-        var tip = new Tip("Repair drive connections", "Fixes mirrored turrets sharing a motor or connected to the wrong partner's motor. Requires each turret to have its own attached motor; uncertain pairs stay unchanged. Backs up the original design and loads an unsaved result.");
+        ui.InfoField("Fixes mirrored turrets linked to the wrong traverse motor. Loads an unsaved copy (Restore undoes it).", 3);
+        var tip = new Tip("Repair drive connections", "Reconnects mirrored turrets to their own traverse motors. Each turret must have its own motor. Backs up your design first.");
         ui.Button("Repair mirrored drives", Ui.Callback(() => editor.RequestEdit("Repairing mirrored turret drives",
             "Mirrored turret drives repaired. Restore undoes it.", json =>
             {

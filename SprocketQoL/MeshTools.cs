@@ -967,7 +967,21 @@ public static partial class MeshTools
         else if (Plain("bevel")) Bevel(e);
         else if (Plain("selectFlat")) SelectFlat(e);
         else if (Plain("proportional")) { proportional = !proportional; e.RequestRedraw(); Plugin.ModLog.LogInfo($"Proportional editing {(proportional ? "on" : "off")}"); }
+        else if (Keybinds.Pressed("nextThickenEdge")) CycleThickenEdge(e);
     }
+
+    static void CycleThickenEdge(PlateStructureEditor e) => Ui.Guard("Next thicken edge", () =>
+    {
+        if (Busy(e, "Next thicken edge")) return;
+        var me = e.meshEditor;
+        if (me == null || me.GetSelectedCount(MeshEditType.Vertex) <= 0)
+        {
+            DesignEditor.Instance?.Say("Select a corner point first to cycle its thicken edge.", 3);
+            return;
+        }
+        me.CycleFaceCornerThickenEdge();
+        e.RequestRedraw();
+    });
 
     /// Typing in a text box (a part's name): the keys are letters then, not tools.
     internal static bool Typing()
@@ -1061,7 +1075,7 @@ public static partial class MeshTools
                 light.shadows = LightShadows.None;
             }
         if (sun != null) headlight = Headlight(sun);
-        DesignEditor.Instance?.Say(shadowless.Count > 0 ? $"Shadows off ({shadowless.Count} lights), {Keybinds.Shown("shadows")} to turn them back on" : "No light casting shadows found", 3);
+        DesignEditor.Instance?.Say(shadowless.Count > 0 ? $"Shadows off ({shadowless.Count} lights). Press {Keybinds.Shown("shadows")} to restore." : "No shadow-casting lights found.", 3);
         Plugin.ModLog.LogInfo($"Shadows off on {shadowless.Count} lights");
     });
 
@@ -1168,7 +1182,7 @@ public static partial class MeshTools
             return;
         }
         var sun = Sun();
-        if (sun == null) { DesignEditor.Instance?.Say("Fullbright: no sun in this scene to match", 3); return; }
+        if (sun == null) { DesignEditor.Instance?.Say("Fullbright: no sun light found in this scene.", 3); return; }
         if (shadowless.Count == 0)
         {
             ToggleShadows();
@@ -1193,7 +1207,7 @@ public static partial class MeshTools
         }
         fillsAt = -10;
         PlaceFills();
-        DesignEditor.Instance?.Say($"Fullbright on: even light from every side, no shadows ({Keybinds.Shown("fullbright")} to turn off)", 3);
+        DesignEditor.Instance?.Say($"Fullbright on ({Keybinds.Shown("fullbright")} to turn off).", 3);
         Plugin.ModLog.LogInfo($"Fullbright on: {fills.Count} point lights round the vehicle, {SunLux(sun) * FillShare:0} lux each on it ({FillShare:P0} of the sun); the renderer draws {MaxDirectional()} directional light(s), so none of those");
     });
 
@@ -1225,6 +1239,52 @@ public static partial class MeshTools
     /// The same without the antennas: the vehicle's own size, as measured.
     internal static Bounds? BodyBounds() => Boxes().Body;
 
+    static IntPtr clearanceOwner;
+    static float clearanceAt = -10;
+    static string? clearanceCached;
+
+    /// #3: Live ground clearance readout (lowest hull belly minus lowest track/wheel point, cached 0.5 s).
+    internal static string? GroundClearanceText()
+    {
+        var editor = DesignEditor.Instance;
+        var target = editor?.Core?.Target?.Pointer ?? IntPtr.Zero;
+        if (target == IntPtr.Zero) return null;
+        if (clearanceOwner == target && Time.unscaledTime - clearanceAt < 0.5f) return clearanceCached;
+        clearanceOwner = target;
+        clearanceAt = Time.unscaledTime;
+        float hullMinY = float.PositiveInfinity, trackMinY = float.PositiveInfinity;
+        var aerials = AntennaRenderers();
+        var parts = editor!.AllParts().ToList();
+        var byPtr = parts.ToDictionary(p => p.Pointer);
+        bool UnderTurretRing(Sprocket.Vehicles.VehicleObject p)
+        {
+            var cur = p.GetComponent<Sprocket.Vehicles.VehicleTransform>()?.Parent?.VehicleObject;
+            for (int guard = 0; cur != null && guard < 32; guard++)
+            {
+                if (cur.GUID == Conversion.RingGuid) return true;
+                cur = cur.GetComponent<Sprocket.Vehicles.VehicleTransform>()?.Parent?.VehicleObject;
+            }
+            return false;
+        }
+        foreach (var part in parts)
+        {
+            bool isTrack = DesignEditor.Each(part.Components).Any(c => c?.GetIl2CppType().Namespace == "Sprocket.Vehicles.Tracks");
+            bool isHull = !isTrack && part.GUID == Conversion.CompartmentGuid && !UnderTurretRing(part);
+            if (!isTrack && !isHull) continue;
+            foreach (var r in part.GetComponentsInChildren<Renderer>())
+            {
+                if (aerials.Contains(r.Pointer) || !r.gameObject.activeInHierarchy || !GeometryRenderer(r) || !Drawn(r)) continue;
+                var b = WorldBox(r);
+                if (isHull) hullMinY = Math.Min(hullMinY, b.min.y);
+                if (isTrack) trackMinY = Math.Min(trackMinY, b.min.y);
+            }
+        }
+        clearanceCached = FeedbackQolMath.TryGroundClearanceMm(hullMinY, trackMinY, out float mm)
+            ? FeedbackQolMath.FormatGroundClearance(mm)
+            : null;
+        return clearanceCached;
+    }
+
     static (Bounds? All, Bounds? Body) Boxes()
     {
         var target = DesignEditor.Instance?.Core?.Target?.Pointer ?? IntPtr.Zero;
@@ -1237,7 +1297,7 @@ public static partial class MeshTools
         foreach (var part in DesignEditor.Instance?.AllParts() ?? Enumerable.Empty<Sprocket.Vehicles.VehicleObject>())
             foreach (var r in part.GetComponentsInChildren<Renderer>())
             {
-                if (!counted.Add(r.Pointer) || !Drawn(r)) continue;
+                if (!counted.Add(r.Pointer) || !r.gameObject.activeInHierarchy || !GeometryRenderer(r) || !Drawn(r)) continue;
                 var b = WorldBox(r);
                 all = Grow(all, b);
                 if (!aerials.Contains(r.Pointer)) body = Grow(body, b);
@@ -1263,13 +1323,20 @@ public static partial class MeshTools
         }
         var m = r.transform.localToWorldMatrix;
         float x0 = float.MaxValue, y0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue, z1 = float.MinValue;
+        bool any = false;
         foreach (var p in cached.Points)
         {
             float x = m.m00 * p.x + m.m01 * p.y + m.m02 * p.z + m.m03, y = m.m10 * p.x + m.m11 * p.y + m.m12 * p.z + m.m13, z = m.m20 * p.x + m.m21 * p.y + m.m22 * p.z + m.m23;
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z)) continue;
+            any = true;
             x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); z0 = Math.Min(z0, z); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); z1 = Math.Max(z1, z);
         }
-        return new Bounds(new Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), new Vector3(x1 - x0, y1 - y0, z1 - z0));
+        return any ? new Bounds(new Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), new Vector3(x1 - x0, y1 - y0, z1 - z0)) : r.bounds;
     }
+
+    /// True for mesh geometry renderers (excludes particles, trails, and line renderers from bounds).
+    internal static bool GeometryRenderer(Renderer r) =>
+        r.TryCast<MeshRenderer>() != null || r.TryCast<SkinnedMeshRenderer>() != null;
 
     /// Drawn: switched on, and not a shadow-only stand-in. The others have a size too but aren't seen, so they count in
     /// no measurement.
@@ -1284,7 +1351,7 @@ public static partial class MeshTools
         var counted = new List<Renderer>();
         foreach (var part in DesignEditor.Instance?.AllParts() ?? Enumerable.Empty<Sprocket.Vehicles.VehicleObject>())
             foreach (var r in part.GetComponentsInChildren<Renderer>(true))
-                if (own.Add(r.Pointer) && Drawn(r) && r.gameObject.activeInHierarchy && !aerials.Contains(r.Pointer)) counted.Add(r);
+                if (own.Add(r.Pointer) && GeometryRenderer(r) && Drawn(r) && r.gameObject.activeInHierarchy && !aerials.Contains(r.Pointer)) counted.Add(r);
         if (counted.Count == 0) return;
         var boxes = counted.ToDictionary(r => r.Pointer, WorldBox);
         string Say(Renderer r) { var b = boxes.TryGetValue(r.Pointer, out var own) ? own : r.bounds; return $"{(r.transform.parent != null ? r.transform.parent.name + "/" : "")}{r.name} {b.min:F2}..{b.max:F2}"; }
@@ -1320,7 +1387,8 @@ public static partial class MeshTools
             bool antenna = DesignEditor.Each(part.Components).Any(c => c?.TryCast<Sprocket.Vehicles.RadioSystems.Antenna>() != null);
             foreach (var r in part.GetComponentsInChildren<Renderer>())
             {
-                var size = r.bounds.size;
+                if (!GeometryRenderer(r)) continue;
+                var size = WorldBox(r).size;
                 if (antenna || (size.y > AntennaTall && size.x < AntennaThin && size.z < AntennaThin)) found.Add(r.Pointer);
             }
         }
@@ -1347,7 +1415,7 @@ public static partial class MeshTools
             return;
         }
         var sun = Sun();
-        if (sun == null) { DesignEditor.Instance?.Say("Flashlight: no sun in this scene to match", 3); return; }
+        if (sun == null) { DesignEditor.Instance?.Say("Flashlight: no sun light found in this scene.", 3); return; }
         flashlight = new GameObject("Quality of Life flashlight");
         flashLight = flashlight.AddComponent<Light>();
         flashLight.type = LightType.Spot;
@@ -1361,7 +1429,7 @@ public static partial class MeshTools
         flashLight.shadows = LightShadows.None;
         flashLux = SunLux(sun);
         AimFlashlight();
-        DesignEditor.Instance?.Say($"Flashlight on: it points where the mouse points ({Keybinds.Shown("flashlight")} to turn off)", 3);
+        DesignEditor.Instance?.Say($"Flashlight on — aims at your cursor ({Keybinds.Shown("flashlight")} to turn off).", 3);
         Plugin.ModLog.LogInfo($"Flashlight on ({FlashShare:P0} of the sun's {flashLux:0} lux where it lands)");
     });
 

@@ -9,10 +9,10 @@ internal static class MeshAssistSettings
     internal static void Load(ConfigFile config)
     {
         MeshSelection.LoadStorage(BepInEx.Paths.BepInExRootPath);
-        HoverHighlight = config.Bind("Selection", "Highlight hovered target", true, "Draw a passive marker over the point or edge a click would choose.");
-        CyclePicking = config.Bind("Selection", "Cycle overlapping targets", true, "The configured Cycle selection key chooses the next eligible point or edge near the pointer. X-ray still decides whether hidden geometry is eligible.");
-        CrossPartTargets = config.Bind("Build assist", "Other part targets", false, "Suggest points, edges and surfaces on other plate structures in the current vehicle. Collected once at the start of a move.");
-        EdgeSurfaceTargets = config.Bind("Build assist", "Closest edge points", true, "Include the closest point anywhere along stationary edges, in addition to optional edge midpoints.");
-        FaceSurfaceTargets = config.Bind("Build assist", "Closest face points", false, "Include the closest point on stationary triangle and quad faces. Hold Apply prediction to use a suggestion; no automatic movement.");
+        HoverHighlight = config.Bind("Selection", "Highlight hovered target", true, "Highlight the point or edge that a click will select.");
+        CyclePicking = config.Bind("Selection", "Cycle overlapping targets", true, "Press the Cycle selection key to switch between overlapping points or edges near your cursor.");
+        CrossPartTargets = config.Bind("Build assist", "Other part targets", false, "Allow snap suggestions from other plate structures on the vehicle.");
+        EdgeSurfaceTargets = config.Bind("Build assist", "Closest edge points", true, "Suggest the closest point anywhere along a nearby edge.");
+        FaceSurfaceTargets = config.Bind("Build assist", "Closest face points", false, "Suggest the closest point on a nearby face. Hold Apply prediction to snap.");
     }
 }

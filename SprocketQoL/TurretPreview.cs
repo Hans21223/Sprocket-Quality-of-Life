@@ -67,10 +67,10 @@ internal static class TurretPreview
         if (ui == null) return;
         Ui.Section(layout, "Turret preview");
         ui.ToggleField("Turret preview", Plugin.TurretPreview?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.TurretPreview != null) Plugin.TurretPreview.Value = v; redraw(); }),
-            "While a turret or gun part is selected: its turning range, the gun's elevation fan, and where the barrel at full depression clears the hull.");
+            "Show turning range, elevation arc, and hull clearance when a turret or gun is selected.");
         ui.ToggleField("Always on", Plugin.TurretPreviewAlways?.Value ?? false, Ui.BoolCallback(v => { if (Plugin.TurretPreviewAlways != null) Plugin.TurretPreviewAlways.Value = v; redraw(); }),
-            "Show the preview for every turret all the time, not only the selected one.");
-        ui.InfoField("Blue: turning range. Yellow: gun elevation.\nGreen / red: the barrel at full depression clears / goes into the hull.", 2);
+            "Always show previews for every turret, not just the selected one.");
+        ui.InfoField("Blue: turn range · Yellow: elevation\nGreen / Red: barrel clears / hits hull at max depression.", 2);
     });
 
     /// One gun to preview: its mount's laying drive (null for a gun fixed to its turret) and the turret it turns with.

@@ -3,6 +3,12 @@
 Everything needed to write BepInEx mods for **Sprocket** (IL2CPP, Unity 6), with a working example:
 **Quality of Life**, which adds small tools to the vehicle editor's own panels.
 
+**Quality of Life 1.13.0** makes F9 drawing sheet sizing consistent across vehicle sizes, rewrites settings and
+tooltips in clearer plain English, and adds a **Next thicken edge** hotkey (`Shift+E`) with 1 mm structure size,
+live **ground clearance & ground pressure**, **hover measurements** (edge mm & face slope °), a **final-drive**
+slider in the Transmission panel, **mirror rivets** with Symmetry, and an automatic `F3` Isolate keybind migration
+for upgrading users. See [CHANGELOG.md](CHANGELOG.md).
+
 **Quality of Life 1.12.2** replaces Exploded view with non-destructive **Part visibility** (**F2** hide selected,
 **F3** isolate selected, **F4** show all) and adds a **Hide opacity (%)** slider in **Settings > Mod Options** so
 hidden parts can stay visible as click-through ghosts. See [CHANGELOG.md](CHANGELOG.md).

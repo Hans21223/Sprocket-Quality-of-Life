@@ -21,14 +21,12 @@ namespace SprocketQoL;
 /// picture, so parts whose shapes can't be read are still outlined.
 internal static class DrawingSheet
 {
-    const int SheetWidth = 3600;   // pixels across the views
     const int Margin = 60;         // round the sheet
     const int Gap = 100;           // between the views
     const int DimLeft = 240;       // left of the views: the height and width dimensions and their measures
     const int DimBelow = 130;      // under a view: its length or width dimension and measure
     const int LabelHigh = 50;      // over a view: its name
     const int RulerHigh = 100;     // at the bottom: the 1 m ruler
-    const int Pad = 6;             // round each view's picture
     const long MaxViewPixels = 40_000_000; // all views together: each pixel is kept twice (armour on and off), ~16 bytes in all
     const int Letter = 4;          // pixels per font pixel
     const int BlockGap = 60;       // between the ruler and the title block (the name, guns and description) under it
@@ -67,7 +65,7 @@ internal static class DrawingSheet
         {
             if (DesignEditor.Instance is { IsReady: true } editor && editor.Session == session) return true;
             Plugin.ModLog.LogWarning("Drawing sheet: the vehicle changed or the editor closed; capture stopped");
-            DesignEditor.Instance?.Say("Drawing sheet stopped: the vehicle changed.", 6);
+            DesignEditor.Instance?.Say("Drawing sheet cancelled: the vehicle changed.", 6);
             return false;
         }
         try
@@ -90,7 +88,7 @@ internal static class DrawingSheet
                 }
             }
             sheet.PutArmourBack(); // its shapes make the lines
-            DesignEditor.Instance?.Say("Drawing sheet: drawing the lines...", 10);
+            DesignEditor.Instance?.Say("Drawing sheet: drawing lines...", 10);
             yield return null; // the message shows before the work (a second or two)
             if (!Same()) yield break;
             sheet.Finish();
@@ -129,7 +127,9 @@ internal static class DrawingSheet
         readonly Dictionary<int, (Drawing.Shape[] Shapes, N.Vector3 Tip)> barrels = new();
         Bounds box;
         Bounds frame;
+        readonly Bounds[] viewFrames = new Bounds[Views.Length];
         float scale;                                   // pixels per metre, the same in every view
+        int dimLeft = DimLeft;
         readonly Drawing.View[] views = new Drawing.View[Views.Length];
         readonly byte[][] colour = new byte[Views.Length][]; // RGB, rows from the bottom
         readonly bool[][] solid = new bool[Views.Length][];  // the vehicle, not the backdrop
@@ -166,7 +166,7 @@ internal static class DrawingSheet
                 sheet.End();
                 return null;
             }
-            catch (Exception ex) { Fail("couldn't start", ex); sheet.End(); return null; }
+            catch (Exception ex) { Fail("could not start", ex); sheet.End(); return null; }
         }
 
         bool Setup()
@@ -181,21 +181,34 @@ internal static class DrawingSheet
             foreach (var part in vehicleParts)
                 foreach (var r in part.GetComponentsInChildren<Renderer>())
                 {
-                    if (aerials.Contains(r.Pointer) || !MeshTools.Drawn(r)) continue;
+                    if (aerials.Contains(r.Pointer) || !r.gameObject.activeInHierarchy || !MeshTools.GeometryRenderer(r) || !MeshTools.Drawn(r)) continue;
+                    if (!vehicle.Add(r.Pointer)) continue;
                     layers |= 1 << r.gameObject.layer;
-                    vehicle.Add(r.Pointer);
                     var shape = MeshTools.WorldBox(r);
                     if (around is { } a) { a.Encapsulate(shape); around = a; } else around = shape;
                 }
-            if (main == null || around is not { } b) { DesignEditor.Instance?.Say("Drawing sheet: no vehicle to draw", 4); return false; }
+            if (main == null || around is not { } b) { DesignEditor.Instance?.Say("Drawing sheet: no vehicle found to draw.", 4); return false; }
             box = b;
             frame = box;
+            for (int i = 0; i < Views.Length; i++) viewFrames[i] = box;
             if (elevation || traverse) ReadGunMotion();
             if (turretTraverse) ReadTurretMotion();
+            var viewHasMotion = new bool[Views.Length];
             foreach (var ghost in motion)
+            {
+                if ((uint)ghost.View >= Views.Length) continue;
+                viewHasMotion[ghost.View] = true;
+                var vf = viewFrames[ghost.View];
                 foreach (var p in ghost.Shapes.SelectMany(s => s.P).Concat(ghost.Arc).Append(ghost.Pivot).Append(ghost.Tip))
-                    frame.Encapsulate(new Vector3(p.X, p.Y, p.Z));
-            var size = frame.size;
+                {
+                    if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
+                    var wp = new Vector3(p.X, p.Y, p.Z);
+                    frame.Encapsulate(wp);
+                    vf.Encapsulate(wp);
+                }
+                viewFrames[ghost.View] = vf;
+            }
+            var size = box.size;
 
             // The vehicle's decals: under its parts, or held by its decal components.
             var decalSeen = new HashSet<IntPtr>();
@@ -209,23 +222,25 @@ internal static class DrawingSheet
                 if (c?.TryCast<Sprocket.Vehicles.AttachedBehaviours.ProjectedDecal>() is { } pd) AddDecal(pd.projector);
             foreach (var dp in projectors) layers |= 1 << dp.gameObject.layer;
 
-            // Left column: the top and side views, as long as the vehicle. Right: the front and back, as wide.
-            scale = (SheetWidth - Gap - 4 * Pad) / Math.Max(0.1f, size.z + size.x);
-            // Room for angle labels outside the barrel limits; the physical dimensions still use the original box.
-            int pad = motion.Count > 0 ? 100 : Pad;
             var turns = Views.Select(view => Quaternion.LookRotation(view.Look, view.Up)).ToArray();
-            var extents = turns.Select(t => (Math.Abs(Vector3.Dot(size, t * Vector3.right)), Math.Abs(Vector3.Dot(size, t * Vector3.up)))).ToArray();
-            // A very tall or long design (tall and narrow scales by its width) would want pictures the GPU can't make, or
-            // gigabytes for them: the views shrink together until each fits and all of them stay within MaxViewPixels.
-            if (Drawing.FitScale(scale, extents, pad, Math.Min(SystemInfo.maxTextureSize, 16384), MaxViewPixels) is not float fitted)
-            { DesignEditor.Instance?.Say("Drawing sheet: this design is too big to draw", 6); return false; }
-            if (fitted < scale) Plugin.ModLog.LogInfo($"QOL_DRAWING views drawn at {fitted:0} px/m, not {scale:0}, to fit the GPU and memory");
-            scale = fitted;
+            var extents = new (float Across, float High)[Views.Length];
             for (int i = 0; i < Views.Length; i++)
             {
-                var (across, high) = extents[i];
-                int w = (int)MathF.Ceiling(across * scale) + 2 * pad, h = (int)MathF.Ceiling(high * scale) + 2 * pad;
-                views[i] = new Drawing.View(V(frame.center), V(turns[i] * Vector3.right), V(turns[i] * Vector3.up), V(Views[i].Look), scale, w, h);
+                var vs = viewFrames[i].size;
+                extents[i] = (Math.Abs(Vector3.Dot(vs, turns[i] * Vector3.right)), Math.Abs(Vector3.Dot(vs, turns[i] * Vector3.up)));
+            }
+            string FormatM(float m) => m.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " m";
+            int maxLeftLabelWidth = Math.Max(Drawing.TextWidth(FormatM(size.x), Letter), Drawing.TextWidth(FormatM(size.y), Letter));
+            // Constrain both width and height, cap max scale, isolate per-view motion pads, and snap scale for crisp grid/ruler alignment.
+            if (Drawing.PlanSheet(extents, viewHasMotion, Math.Min(SystemInfo.maxTextureSize, 16384), MaxViewPixels, maxLeftLabelWidth, Gap, LabelHigh, DimBelow) is not { } plan)
+            { DesignEditor.Instance?.Say("Drawing sheet: vehicle is too large to capture.", 6); return false; }
+            if (plan.Scale < plan.RawScale) Plugin.ModLog.LogInfo($"QOL_DRAWING views drawn at {plan.Scale:0} px/m (from {plan.RawScale:0} px/m)");
+            scale = plan.Scale;
+            dimLeft = plan.DimLeft;
+            for (int i = 0; i < Views.Length; i++)
+            {
+                var (w, h) = plan.Sizes[i];
+                views[i] = new Drawing.View(V(viewFrames[i].center), V(turns[i] * Vector3.right), V(turns[i] * Vector3.up), V(Views[i].Look), scale, w, h);
             }
             var used = new HashSet<int>();
             var sceneRenderers = UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Renderer>());
@@ -324,7 +339,7 @@ internal static class DrawingSheet
             }
             cam.orthographic = true;
             cam.cullingMask = ownLayer >= 0 ? 1 << ownLayer : layers;
-            DesignEditor.Instance?.Say("Drawing sheet: taking the views...", 10);
+            DesignEditor.Instance?.Say("Drawing sheet: capturing views...", 10);
             Plugin.ModLog.LogInfo($"QOL_DRAWING vehicle {size.x:0.00} x {size.y:0.00} x {size.z:0.00} m, {scale:0} px a metre, views " +
                                   string.Join(", ", views.Select((v, i) => $"{Views[i].Name} {v.Width}x{v.Height}")) + $", {aerials.Count} antenna pieces left out, {projectors.Count} decals, " +
                                   (ownLayer >= 0 ? $"{movedLayers.Count} objects on layer {ownLayer} for the pictures" : "no free layer: the vehicle's own layers"));
@@ -357,8 +372,9 @@ internal static class DrawingSheet
             {
                 var v = views[i];
                 var look = Views[i].Look;
-                float radius = frame.extents.magnitude;
-                var at = frame.center - look * (radius + 10);
+                var vf = viewFrames[i];
+                float radius = MathF.Max(frame.extents.magnitude, vf.extents.magnitude);
+                var at = vf.center - look * (radius + 10);
                 cam!.transform.SetPositionAndRotation(at, Quaternion.LookRotation(look, Views[i].Up));
                 cam.orthographicSize = v.Height / 2f / scale;
                 cam.aspect = v.Width / (float)v.Height;
@@ -370,7 +386,7 @@ internal static class DrawingSheet
                 cam.targetTexture = target;
                 return true;
             }
-            catch (Exception ex) { Fail($"couldn't aim at the {Views[i].Name}", ex); return false; }
+            catch (Exception ex) { Fail($"could not aim at the {Views[i].Name} view", ex); return false; }
         }
 
         /// View `i` as the camera drew it: its colours, and which pixels are the vehicle (not the magenta behind it).
@@ -421,7 +437,7 @@ internal static class DrawingSheet
                 Plugin.ModLog.LogInfo($"QOL_DRAWING {Views[i].Name}{(inside ? $" (armour off, {armour.Count} pieces)" : "")}: backdrop drawn as ({corner.r}, {corner.g}, {corner.b}), {mask.Count(m => m) * 100 / mask.Length}% of the picture is the vehicle");
                 return true;
             }
-            catch (Exception ex) { Fail($"couldn't take the {Views[i].Name} view", ex); return false; }
+            catch (Exception ex) { Fail($"could not capture the {Views[i].Name} view", ex); return false; }
             finally
             {
                 Restore("active render target", () => RenderTexture.active = was);
@@ -458,7 +474,7 @@ internal static class DrawingSheet
                 // and at the bottom the vehicle's name, guns and description.
                 int left = Math.Max(views[0].Width, views[2].Width), right = Math.Max(views[1].Width, views[3].Width);
                 int low = Math.Max(views[2].Height, views[3].Height), high = Math.Max(views[0].Height, views[1].Height);
-                int xLeft = Margin + DimLeft, xRight = xLeft + left + Gap;
+                int xLeft = Margin + dimLeft, xRight = xLeft + left + Gap;
                 var block = TitleBlock(xLeft, xRight + right - xLeft);
                 int blockHigh = block.Height;
                 bottom = Margin + (blockHigh > 0 ? blockHigh + BlockGap : 0);
@@ -502,7 +518,7 @@ internal static class DrawingSheet
                         }
                 }
                 DrawingOptions.DrawMotion(motion, new[] { lines, painted, seeThrough }, views, w, h, at);
-                foreach (var sheet in new[] { lines, painted, seeThrough }) Annotate(sheet, w, h, at, xLeft);
+                foreach (var sheet in new[] { lines, painted, seeThrough }) Annotate(sheet, w, h, at, xLeft, yLow, yHigh, low, high);
                 // The title block, from its top down, over a rule the width of the views.
                 if (blockHigh > 0)
                     foreach (var sheet in new[] { lines, painted, seeThrough })
@@ -526,9 +542,9 @@ internal static class DrawingSheet
                 if (blue) Drawing.SavePng(name + " (blueprint).png", w, h,
                     DrawingOptions.Blueprint(lines, w, h, grid ? Math.Max(1, (int)MathF.Round(scale / 4)) : 0, gridStrength));
                 Plugin.ModLog.LogInfo($"QOL_DRAWING saved {name}.png, (colour) and (see-through), {w}x{h}: {shapes.Count} shapes drawn, {unreadable} meshes the game keeps unreadable (outlined only); lines={(colourOutline ? "outline" : "wireframe")}, overlays: colour={(noWireframe ? "none" : colourOutline ? "outline" : "wireframe")}, see-through={(noWireframe ? "none" : seeThroughOutline ? "outline" : "wireframe")}; intensity={intensity:P0}, gun limits={motion.Count}, blue blueprint={blue}");
-                DesignEditor.Instance?.Say($"Drawing sheet saved (lines, colour, see-through{(blue ? ", blue blueprint" : "")}): {name}.png", 8);
+                DesignEditor.Instance?.Say($"Drawing sheet saved ({(blue ? "lines, colour, see-through, blueprint" : "lines, colour, see-through")}): {name}.png", 8);
             }
-            catch (Exception ex) { Fail("couldn't draw the sheet", ex); }
+            catch (Exception ex) { Fail("could not build the sheet", ex); }
         }
 
         static void Set(byte[] rgb, int q, byte grey) { rgb[q] = grey; rgb[q + 1] = grey; rgb[q + 2] = grey; }
@@ -801,26 +817,27 @@ internal static class DrawingSheet
 
         /// The sheet's writing: each view's name over it; the overall length and height beside the side view, the width
         /// beside the view from above and under the front view (to the centimetre); a 1 m ruler, ticks every 10 cm.
-        void Annotate(byte[] rgb, int w, int h, (int X, int Y)[] at, int xLeft)
+        void Annotate(byte[] rgb, int w, int h, (int X, int Y)[] at, int xLeft, int yLow, int yHigh, int low, int high)
         {
             for (int i = 0; i < Views.Length; i++)
             {
                 string name = Views[i].Name.ToUpperInvariant();
-                Drawing.Text(rgb, w, h, name, at[i].X + (views[i].Width - Drawing.TextWidth(name, Letter)) / 2, at[i].Y + views[i].Height + 14, Letter, 0);
+                int labelY = (i < 2 ? yHigh + high : yLow + low) + 14;
+                Drawing.Text(rgb, w, h, name, at[i].X + (views[i].Width - Drawing.TextWidth(name, Letter)) / 2, labelY, Letter, 0);
             }
             var size = box.size;
             int Px(float metres) => (int)MathF.Round(metres * scale);
             string M(float metres) => metres.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " m"; // the pixel font has no comma
-            (int x, int y) Origin(int i, float across, float high)
+            (int x, int y) Origin(int i, float across, float highMetres)
             {
                 var centre = views[i].Project(V(box.center));
-                return (at[i].X + (int)MathF.Round(centre.X - across * scale / 2), at[i].Y + (int)MathF.Round(centre.Y - high * scale / 2));
+                return (at[i].X + (int)MathF.Round(centre.X - across * scale / 2), at[i].Y + (int)MathF.Round(centre.Y - highMetres * scale / 2));
             }
             var side = Origin(2, size.z, size.y); var top = Origin(0, size.z, size.x); var front = Origin(1, size.x, size.y);
-            Drawing.Dimension(rgb, w, h, side.x, at[2].Y - 50, side.x + Px(size.z), at[2].Y - 50, M(size.z), Letter, 0);
-            Drawing.Dimension(rgb, w, h, at[2].X - 50, side.y, at[2].X - 50, side.y + Px(size.y), M(size.y), Letter, 0);
-            Drawing.Dimension(rgb, w, h, at[0].X - 50, top.y, at[0].X - 50, top.y + Px(size.x), M(size.x), Letter, 0);
-            Drawing.Dimension(rgb, w, h, front.x, at[1].Y - 50, front.x + Px(size.x), at[1].Y - 50, M(size.x), Letter, 0);
+            Drawing.Dimension(rgb, w, h, side.x, yLow - 50, side.x + Px(size.z), yLow - 50, M(size.z), Letter, 0);
+            Drawing.Dimension(rgb, w, h, xLeft - 50, side.y, xLeft - 50, side.y + Px(size.y), M(size.y), Letter, 0);
+            Drawing.Dimension(rgb, w, h, xLeft - 50, top.y, xLeft - 50, top.y + Px(size.x), M(size.x), Letter, 0);
+            Drawing.Dimension(rgb, w, h, front.x, yHigh - 50, front.x + Px(size.x), yHigh - 50, M(size.x), Letter, 0);
             // The ruler.
             int x0 = xLeft, y0 = bottom + 50;
             Drawing.Box(rgb, w, h, x0, y0, x0 + Px(1), y0 + 2, 0);

@@ -133,7 +133,7 @@ public static class Hotkeys
         float contentHeight = 0;
         for (int i = page.Start; i < page.Start + page.Count; i++) contentHeight += lineHeights[i];
         var box = new Rect(area.X, area.Y, width, Math.Min(area.Height, (pages.Length > 1 ? 58 : 30) + contentHeight));
-        GUI.Box(box, $"Shortcuts  ({Keybinds.Shown("hotkeys")} shows / hides, {Keybinds.Shown("menu")} changes keys; drag to move)");
+        GUI.Box(box, $"Shortcuts  ({Keybinds.Shown("hotkeys")}: hide  ·  {Keybinds.Shown("menu")}: rebind  ·  drag to move)");
         boxRect = box;
         titleRect = new Rect(box.x, box.y, box.width - 30, 24);
         closeRect = new Rect(box.xMax - 26, box.y + 3, 22, 20);
@@ -218,18 +218,18 @@ public static class Hotkeys
         }
         if (controls.FindAction("Core/VerticalConstraint", false) is { } vertical &&
             InputActionRebindingExtensions.GetBindingDisplayString(vertical, default(InputBinding.DisplayStringOptions), (string?)null) is { Length: > 0 } up)
-            found.Insert(Math.Min(5, found.Count), $"Axis lock: Shift+{up}  move / scale at the same height");
+            found.Insert(Math.Min(5, found.Count), $"Axis lock: Shift+{up}  lock to horizontal plane");
         static string K(string id) => Keybinds.Shown(id);
         found.Add($"Add-ons: {K("join")}  merge into the last selected add-on");
-        found.Add($"Mesh: {K("flatten")}  Flatten   |   {K("loopCut")}  Loop cut   |   {K("inset")}  Inset   |   {K("bevel")}  Bevel");
+        found.Add($"Mesh: {K("flatten")}  Flatten   |   {K("loopCut")}  Loop cut   |   {K("inset")}  Inset   |   {K("bevel")}  Bevel   |   {K("nextThickenEdge")}  Next thicken edge");
         found.Add($"Selection: {K("selectFlat")}  Linked flat faces   |   {K("proportional")}  Proportional editing");
-        if (Plugin.PredictiveBuild?.Value == true) found.Add($"Build assist: hold {K("applyPrediction")} during a move to use the suggested target");
+        if (Plugin.PredictiveBuild?.Value == true) found.Add($"Build assist: hold {K("applyPrediction")} while moving to snap to target");
         found.Add($"View: {K("ortho")}  Orthographic   |   {K("zoomIn")} / {K("zoomOut")}  Zoom");
         found.Add($"View: {K("front")} / {K("side")} / {K("top")}  Front / side / top   |   {K("opposite")}  Opposite");
         found.Add($"Visibility: {K("hideParts")}  Hide selected   |   {K("isolate")}  Isolate   |   {K("showAllParts")}  Show all");
         found.Add($"Lighting: {K("shadows")}  Shadows   |   {K("flashlight")}  Flashlight   |   {K("fullbright")}  Fullbright");
-        found.Add($"Capture: {K("photo")}  Photo (photo mode)   |   {K("drawing")}  Drawing sheet");
-        found.Add($"Models: {K("obj")}  OBJ export / import menu   |   {K("menu")}  QoL settings and keys");
+        found.Add($"Capture: {K("photo")}  High-res photo   |   {K("drawing")}  Drawing sheet");
+        found.Add($"Tools: {K("obj")}  OBJ export / import   |   {K("menu")}  QoL keys");
         return found;
     }
 

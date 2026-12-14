@@ -67,7 +67,7 @@ public static class ObjTransfer
     {
         var ui = Ui.Drawer(layout);
         if (ui == null) return;
-        Ui.Section(layout, "model.obj");
+        Ui.Section(layout, "OBJ export / import");
         ui.InfoField($"Export selected tank parts or import an OBJ model. {Keybinds.Shown("obj")} opens the menu.", 2);
         var tip = new Tip("OBJ export and import", "Choose export categories and individual parts. Import an editable plate structure into your chosen faction's library. Exported parts retain their relative positions, rotations and size.");
         ui.Button($"OBJ export / import ({Keybinds.Shown("obj")})", Ui.Callback(() => queued = Open), tip);

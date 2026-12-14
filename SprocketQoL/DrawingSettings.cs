@@ -27,36 +27,36 @@ public static class DrawingSettings
             ui.ToggleField(label, value, Ui.BoolCallback(v => { set(v); redraw(); }), help);
 
         Ui.Section(layout, "Drawing sheet");
-        ui.InfoField($"Press {Keybinds.Shown("drawing")} to save drawing sheets to Photos. These settings are remembered.", 2);
+        ui.InfoField($"Press {Keybinds.Shown("drawing")} to export drawing sheets to your Photos folder. Settings save automatically.", 2);
 
         bool lines = !(Plugin.DrawingNoWireframe?.Value ?? false);
         // Labels fit the game's label column (about 14 characters); the tooltip says the rest.
         Toggle("Drawing lines", lines,
             v => { if (Plugin.DrawingNoWireframe != null) Plugin.DrawingNoWireframe.Value = !v; },
-            "Adds outlines or wireframe to colour and see-through drawings. Off: exports those views without added lines. The separate lines-only sheet and blue blueprint keep their lines.");
+            "Add outlines or wireframe to colour and see-through sheets. Turn off for clean renders (lines-only and blue blueprint still keep lines).");
         ui.Slider("Line strength (%)", Plugin.DrawingIntensity?.Value ?? 100, 0, 100,
             Ui.FloatCallback(v => { if (Plugin.DrawingIntensity != null) Plugin.DrawingIntensity.Value = MathF.Round(v); }));
         if (!lines) ui.InfoField("Line strength still applies to lines-only and blue blueprint sheets.", 1);
         // Shown either way: it also picks the lines-only sheet's lines.
         Toggle("Clean outlines", Plugin.DrawingColourOutline?.Value ?? true,
             v => { if (Plugin.DrawingColourOutline != null) Plugin.DrawingColourOutline.Value = v; },
-            "Lines-only, colour and blue blueprint sheets. On: outlines visible parts and sharp corners, hiding triangle seams and shallow facets. Off: draws the full wireframe.");
+            "Draw clean part outlines and sharp edges instead of full mesh wireframe on lines-only, colour, and blue blueprint sheets.");
         if (lines)
         {
             Toggle("Silhouette", Plugin.DrawingSeeThroughOutline?.Value ?? true,
                 v => { if (Plugin.DrawingSeeThroughOutline != null) Plugin.DrawingSeeThroughOutline.Value = v; },
-                "See-through sheet. On: adds only the vehicle's outer silhouette over the visible interior. Off: draws the full wireframe on the see-through sheet.");
+                "Draw only the outer vehicle silhouette over the see-through interior instead of full wireframe.");
         }
 
         Toggle("Gun elevation", Plugin.DrawingElevation?.Value ?? false,
             v => { if (Plugin.DrawingElevation != null) Plugin.DrawingElevation.Value = v; },
-            "Side view: dashed gun positions and angle labels at the gun's elevation and depression limits, from its laying drive. Does not cut away the tank.");
+            "Side view: show dashed gun elevation and depression limits from the laying drive.");
         Toggle("Gun traverse", Plugin.DrawingTraverse?.Value ?? false,
             v => { if (Plugin.DrawingTraverse != null) Plugin.DrawingTraverse.Value = v; },
-            "Top view: shows independent left/right gun movement from its laying drive, useful for casemates. This does not include turret rotation.");
+            "Top view: show dashed left/right gun traverse limits (great for casemates; excludes turret rotation).");
         Toggle("Turret arc", Plugin.DrawingTurretTraverse?.Value ?? false,
             v => { if (Plugin.DrawingTurretTraverse != null) Plugin.DrawingTurretTraverse.Value = v; },
-            "Top view: shows turret movement using the traverse motor's Min and Max limits. An unrestricted turret gets one 360-degree arc.");
+            "Top view: show turret rotation limits (unrestricted turrets show a 360-degree circle).");
         if (gun != null)
         {
             string stored = Plugin.DrawingHiddenGunLimits?.Value ?? "[]";
@@ -69,19 +69,19 @@ public static class DrawingSettings
                     var choices = new GunAnnotationPreferences(Plugin.DrawingHiddenGunLimits?.Value);
                     choices.Set(key, show);
                     if (Plugin.DrawingHiddenGunLimits != null) Plugin.DrawingHiddenGunLimits.Value = choices.Serialize();
-                }, "Includes this gun in the movement annotations enabled above. Turning it off hides only its limit lines and labels; the gun stays visible. Remembered per design name and gun ID. Shared mounts use the largest included gun; other included guns can still annotate the same mount.");
+                }, "Include this gun in movement-limit annotations above (the gun itself always stays drawn). Saved per design.");
         }
 
         bool blue = Plugin.DrawingBlue?.Value ?? false;
         Toggle("Blue blueprint", blue,
             v => { if (Plugin.DrawingBlue != null) Plugin.DrawingBlue.Value = v; },
-            "Saves an additional white-on-blue blueprint alongside the standard drawing sheets.");
+            "Also export a white-on-blue blueprint sheet.");
         if (blue)
         {
             bool grid = Plugin.DrawingGrid?.Value ?? false;
             Toggle("Blueprint grid", grid,
                 v => { if (Plugin.DrawingGrid != null) Plugin.DrawingGrid.Value = v; },
-                "Adds faint square grid lines behind the blue sheet. Each square is 0.25 m at drawing scale; every metre has a stronger line.");
+                "Add a faint grid behind the blue blueprint (0.25 m minor squares, 1 m major lines).");
             if (grid)
                 ui.Slider("Grid strength (%)", Plugin.DrawingGridIntensity?.Value ?? 20, 0, 100,
                     Ui.FloatCallback(v => { if (Plugin.DrawingGridIntensity != null) Plugin.DrawingGridIntensity.Value = MathF.Round(v); }));

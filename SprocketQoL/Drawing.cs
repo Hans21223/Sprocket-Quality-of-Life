@@ -73,15 +73,22 @@ internal static class Drawing
 
     /// The largest scale up to `scale` (pixels a metre) at which views of these sizes (metres across and high), each with
     /// `pad` pixels round it, are each at most `maxSide` pixels a side and `maxPixels` in all; null if none is.
-    internal static float? FitScale(float scale, IReadOnlyList<(float Across, float High)> views, int pad, int maxSide, long maxPixels)
+    internal static float? FitScale(float scale, IReadOnlyList<(float Across, float High)> views, int pad, int maxSide, long maxPixels) =>
+        FitScale(scale, views, Enumerable.Repeat(pad, views.Count).ToArray(), maxSide, maxPixels);
+
+    /// Same as FitScale with per-view pixel padding.
+    internal static float? FitScale(float scale, IReadOnlyList<(float Across, float High)> views, IReadOnlyList<int> pads, int maxSide, long maxPixels)
     {
-        if (!float.IsFinite(scale) || scale <= 0 || views.Any(v => !float.IsFinite(v.Across) || !float.IsFinite(v.High) || v.Across < 0 || v.High < 0)) return null;
+        if (!float.IsFinite(scale) || scale <= 0 || pads.Count != views.Count || pads.Any(p => p < 0)
+            || views.Any(v => !float.IsFinite(v.Across) || !float.IsFinite(v.High) || v.Across < 0 || v.High < 0)) return null;
         bool Fits(float s)
         {
             double all = 0;
-            foreach (var (across, high) in views)
+            for (int i = 0; i < views.Count; i++)
             {
-                double w = Math.Ceiling(across * (double)s) + 2.0 * pad, h = Math.Ceiling(high * (double)s) + 2.0 * pad;
+                var (across, high) = views[i];
+                double pad2 = 2.0 * pads[i];
+                double w = Math.Ceiling(across * (double)s) + pad2, h = Math.Ceiling(high * (double)s) + pad2;
                 if (w > maxSide || h > maxSide || (all += w * h) > maxPixels) return false;
             }
             return true;
@@ -91,6 +98,57 @@ internal static class Drawing
         float lo = scale * 1e-6f, hi = scale; // the views only grow with the scale: halve the gap until it's small
         for (int k = 0; k < 40; k++) { float mid = (lo + hi) / 2; if (Fits(mid)) lo = mid; else hi = mid; }
         return lo;
+    }
+
+    internal const int TargetSheetWidth = 3600;
+    internal const int TargetSheetHeight = 2600;
+    internal const float MaxSheetScale = 600f;
+    internal const int BaseViewPad = 6;
+    internal const int MotionViewPad = 100;
+    internal const int DefaultDimLeft = 240;
+
+    internal sealed record SheetPlan(float Scale, float RawScale, int[] Pads, (int Width, int Height)[] Sizes, int DimLeft);
+
+    /// Deterministic sheet sizing for the 4 orthographic views (0: top, 1: front, 2: side, 3: rear).
+    /// Constrains both width and height, caps max scale so compact vehicles and the 1 m ruler stay proportional,
+    /// isolates motion padding per view, and snaps scale to a multiple of 20 (or 4) so 0.25 m grid and 10 cm ticks align cleanly.
+    internal static SheetPlan? PlanSheet(
+        IReadOnlyList<(float Across, float High)> viewExtents,
+        IReadOnlyList<bool> viewHasMotion,
+        int maxSide,
+        long maxPixels,
+        int maxLeftLabelWidth = 0,
+        int gap = 100,
+        int labelHigh = 50,
+        int dimBelow = 130)
+    {
+        if (viewExtents.Count != 4 || viewHasMotion.Count != 4) return null;
+        if (viewExtents.Any(v => !float.IsFinite(v.Across) || !float.IsFinite(v.High) || v.Across < 0 || v.High < 0)) return null;
+        var pads = new int[4];
+        for (int i = 0; i < 4; i++) pads[i] = viewHasMotion[i] ? MotionViewPad : BaseViewPad;
+        float leftM = MathF.Max(viewExtents[0].Across, viewExtents[2].Across);
+        float rightM = MathF.Max(viewExtents[1].Across, viewExtents[3].Across);
+        int leftPad = 2 * Math.Max(pads[0], pads[2]);
+        int rightPad = 2 * Math.Max(pads[1], pads[3]);
+        float topM = MathF.Max(viewExtents[0].High, viewExtents[1].High);
+        float botM = MathF.Max(viewExtents[2].High, viewExtents[3].High);
+        int topPad = 2 * Math.Max(pads[0], pads[1]);
+        int botPad = 2 * Math.Max(pads[2], pads[3]);
+        float availW = Math.Max(100, TargetSheetWidth - gap - leftPad - rightPad);
+        float availH = Math.Max(100, TargetSheetHeight - gap - labelHigh - dimBelow - topPad - botPad);
+        float scaleX = availW / MathF.Max(0.1f, leftM + rightM);
+        float scaleY = availH / MathF.Max(0.1f, topM + botM);
+        float rawScale = MathF.Min(MaxSheetScale, MathF.Min(scaleX, scaleY));
+        if (FitScale(rawScale, viewExtents, pads, maxSide, maxPixels) is not float fitted) return null;
+        float scale = fitted >= 20f ? MathF.Floor(fitted / 20f) * 20f
+                    : fitted >= 4f ? MathF.Floor(fitted / 4f) * 4f
+                    : fitted;
+        var sizes = new (int Width, int Height)[4];
+        for (int i = 0; i < 4; i++)
+            sizes[i] = ((int)MathF.Ceiling(viewExtents[i].Across * scale) + 2 * pads[i],
+                        (int)MathF.Ceiling(viewExtents[i].High * scale) + 2 * pads[i]);
+        int dimLeft = Math.Max(DefaultDimLeft, 50 + 12 + 10 + Math.Max(0, maxLeftLabelWidth) + 16);
+        return new SheetPlan(scale, rawScale, pads, sizes, dimLeft);
     }
 
     /// One orthographic view: its centre, the sheet's right and up, the way it looks, pixels per metre, and its size.

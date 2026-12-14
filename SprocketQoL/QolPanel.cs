@@ -36,11 +36,11 @@ internal static class QolPanel
     static string? Reason(bool partOpen)
     {
         if (Mode == "Off" || !partOpen) { openSince = -1; return null; }
-        if (Mode == "Always") return "always shown (Mod Options)";
-        if (NativeMissing) return "the game's part panel couldn't be hooked";
+        if (Mode == "Always") return "always shown";
+        if (NativeMissing) return "game panel unavailable";
         if (openSince < 0) openSince = Time.unscaledTime;
         // Hooked, but the game never draws its part panels (they moved elsewhere): after 10 s with a part open.
-        return NativePanels.LastDrawn < 0 && Time.unscaledTime - openSince > 10 ? "the game's part panel isn't drawn" : null;
+        return NativePanels.LastDrawn < 0 && Time.unscaledTime - openSince > 10 ? "game panel not detected" : null;
     }
 
     /// Every frame in the editor.
@@ -95,13 +95,13 @@ internal static class QolPanel
         shown = key; dirty = false; nextRefresh = Time.unscaledTime + 1;
         if (canvas == null) Open();
         if (content == null || title == null) return;
-        title.text = $"Quality of Life  ·  {reason}  (drag here to move)";
+        title.text = $"Quality of Life  ·  {reason}  (drag to move)";
         for (int i = content.childCount - 1; i >= 0; i--) { var c = content.GetChild(i).gameObject; c.SetActive(false); UnityEngine.Object.Destroy(c); }
         kept.Clear();
         var backend = new Backend(content);
         var panel = new Panel(backend, () => dirty = true);
         foreach (var editor in editors) PanelSections.Draw(editor, panel);
-        if (content.childCount == 0) backend.Info("Nothing from Quality of Life for the selected parts.", 1);
+        if (content.childCount == 0) backend.Info("No QoL tools for the selected parts.", 1);
     }
 
     static void Open()

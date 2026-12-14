@@ -52,6 +52,7 @@
     <Compile Include="..\SprocketQoL\SmartCorners.cs" Link="SmartCorners.cs" />
     <Compile Include="..\SprocketQoL\GameBindingRules.cs" Link="GameBindingRules.cs" />
     <Compile Include="..\SprocketQoL\PartVisibilityState.cs" Link="PartVisibilityState.cs" />
+    <Compile Include="..\SprocketQoL\FeedbackQolMath.cs" Link="FeedbackQolMath.cs" />
     <Compile Include="..\SprocketQoL\RuntimeSafety.cs" Link="RuntimeSafety.cs" />
     <Compile Include="..\SprocketQoL\NativeHookAbi.cs" Link="NativeHookAbi.cs" />
     <Compile Include="..\SprocketQoL\CameraPrecisionMath.cs" Link="CameraPrecisionMath.cs" />
