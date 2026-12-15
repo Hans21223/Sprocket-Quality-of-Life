@@ -1,5 +1,7 @@
 # Sprocket Mod Kit
 
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20my%20mods-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/kan2409)
+
 Everything needed to write BepInEx mods for **Sprocket** (IL2CPP, Unity 6), with a working example:
 **Quality of Life**, which adds small tools to the vehicle editor's own panels.
 
@@ -509,3 +511,7 @@ structure: `8f8a9d20-eb45-482e-b149-014c964c4e2c`.
 ## License
 
 MIT. See [LICENSE](LICENSE). You can use, change and share this code, including in your own mods, as long as you keep the copyright notice and license text.
+
+## Support
+
+If you enjoy my Sprocket mods and want to support development, you can buy me a coffee on [Ko-fi](https://ko-fi.com/kan2409).

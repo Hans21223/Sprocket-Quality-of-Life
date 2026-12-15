@@ -1,5 +1,6 @@
 Quality of Life 1.13.0 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
 https://github.com/Hans21223/Sprocket-Quality-of-Life
+Support / Donate: https://ko-fi.com/kan2409
 
 NEW IN 1.13.0
 - Consistent F9 drawing sheet sizing (dual-axis scaling, max-scale cap, per-view motion padding, snapped grid/ruler ticks).
