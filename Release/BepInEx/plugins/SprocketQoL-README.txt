@@ -1,6 +1,14 @@
-Quality of Life 1.13.0 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
+Quality of Life 1.13.1 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
 https://github.com/Hans21223/Sprocket-Quality-of-Life
 Support / Donate: https://ko-fi.com/kan2409
+
+NEW IN 1.13.1
+- Fixed F2/F3 hidden parts flashing solid on face selection/edits and remaining clickable (now auto-deselects on F2,
+  blocks hover, and enforces hidden/ghost state every frame before rendering).
+- Reorganized Mod Options into 9 cleaner tabs (General, View & Light, Building, Selection, Snap Assist, Quick Menu,
+  Photos, Keys, System).
+- Quick Menu now defaults to Ctrl + Left-Click (configurable Left / Right / Middle + modifier in Mod Options > Quick Menu)
+  and suppresses overlapping native selection clicks underneath.
 
 NEW IN 1.13.0
 - Consistent F9 drawing sheet sizing (dual-axis scaling, max-scale cap, per-view motion padding, snapped grid/ruler ticks).

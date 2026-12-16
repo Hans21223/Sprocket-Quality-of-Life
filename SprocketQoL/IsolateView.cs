@@ -1,6 +1,9 @@
+using HarmonyLib;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Sprocket.VehicleDesigner;
 using Sprocket.Vehicles;
+using Sprocket.Vehicles.Colliders;
 using Sprocket.Vehicles.Overlays;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -11,6 +14,7 @@ namespace SprocketQoL;
 /// Part visibility (F2 / F3 / F4): hide selected parts (stackable), isolate selected parts (local view), or show all.
 /// Hidden parts' colliders and decals are always disabled so clicks pass straight through; when Hidden part opacity is
 /// above 0% in Mod Options, hidden parts render with a shared semi-transparent HDRP ghost material instead of vanishing.
+[HarmonyPatch]
 internal static class IsolateView
 {
     sealed class SavedRenderer
@@ -32,6 +36,8 @@ internal static class IsolateView
     static readonly Dictionary<IntPtr, SavedRenderer> renderers = new();
     static readonly Dictionary<IntPtr, Collider> colliders = new();
     static readonly Dictionary<IntPtr, DecalProjector> projectors = new();
+    static readonly HashSet<IntPtr> hiddenPartPtrs = new();
+    static readonly List<VehicleObject> hiddenParts = new();
     static readonly string[] GhostColorNames =
     {
         "_BaseColor", "_Color", "_UnlitColor", "_UnlitColour", "_Unlit_Colour",
@@ -43,10 +49,27 @@ internal static class IsolateView
     static float lastModeOpacity = -1f;
     static IntPtr target;
     static int session;
-    static float next;
     internal static bool Active => state.HasHidden;
 
     static float CurrentOpacity() => PartVisibilityState.ClampOpacity(Plugin.HiddenPartOpacity?.Value ?? 0f);
+
+    /// Immediately re-hide after Sprocket refreshes overlays/visibility so hidden parts never flash for even 1 frame.
+    [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditor), nameof(VehicleEditor.ApplyOverlay))]
+    static void AfterApplyOverlay() => Ui.Guard("Part visibility", EnforceNow);
+
+    /// Prevent hidden parts from being hovered or selected via collider raycasts.
+    [HarmonyPrefix, HarmonyPatch(typeof(VehicleComponentHoverer), nameof(VehicleComponentHoverer.SetHoverCandidate))]
+    static void BlockHiddenHover(ref IVehicleCollider item)
+    {
+        if (!Active || item == null) return;
+        try
+        {
+            var comp = item.TryCast<Component>();
+            if (comp != null && comp.GetComponentInParent<VehicleObject>() is { } part && hiddenPartPtrs.Contains(part.Pointer))
+                item = null!;
+        }
+        catch { }
+    }
 
     internal static void Keys()
     {
@@ -70,9 +93,14 @@ internal static class IsolateView
         session = editor.Session;
         int added = state.HideSelected(selected);
         if (added == 0) { editor.Say("Selected parts are already hidden.", 3); return; }
-        try { ApplyHidden(editor); }
+        try
+        {
+            ApplyHidden(editor);
+            // Deselect hidden parts immediately so their MeshEditor closes and cannot be raycasted/clicked.
+            try { editor.Core?.Editor?.Selector?.DeselectAll(); } catch { }
+            EnforceNow();
+        }
         catch { Show(); throw; }
-        next = Time.unscaledTime + .5f;
         editor.Say($"Hidden {state.Hidden.Count} part{(state.Hidden.Count == 1 ? "" : "s")}. {Keybinds.Shown("showAllParts")} shows all.", 4);
     }
 
@@ -104,7 +132,6 @@ internal static class IsolateView
                 session = editor.Session;
                 try { ApplyHidden(editor); }
                 catch { Show(); throw; }
-                next = Time.unscaledTime + .5f;
                 editor.Say($"Isolated selected parts. Press {Keybinds.Shown("isolate")} or {Keybinds.Shown("showAllParts")} to show all.", 5);
                 return;
         }
@@ -126,12 +153,72 @@ internal static class IsolateView
         if (editor?.IsReady != true || editor.Session != session || editor.Core?.Target?.Pointer != target) { Show(); return; }
         float opacity = CurrentOpacity();
         if (MathF.Abs(opacity - lastModeOpacity) > 1e-3f) RefreshOpacity();
-        if (Time.unscaledTime < next || editor.IsBusy || PhotoShot.Capturing || DrawingSheet.Capturing) return;
-        next = Time.unscaledTime + .5f;
-        // Mesh edits can rebuild renderers/colliders without replacing the vehicle.
-        // Newly built hidden parts must remain hidden/unpickable until shown again.
-        try { ApplyHidden(editor); }
-        catch { Show(); throw; }
+        if (editor.IsBusy || PhotoShot.Capturing || DrawingSheet.Capturing) return;
+        EnforceNow();
+    }
+
+    /// Runs every frame in LateUpdate (after all game Update/selection/overlay logic and before Unity renders).
+    internal static void EnforceLate()
+    {
+        if (!Active) return;
+        var editor = DesignEditor.Instance;
+        if (editor?.IsReady != true || editor.Session != session || editor.Core?.Target?.Pointer != target) { Show(); return; }
+        if (editor.IsBusy || PhotoShot.Capturing || DrawingSheet.Capturing) return;
+        EnforceNow();
+    }
+
+    /// Zero-FindObjectsOfType enforcement: re-applies hidden/ghost state on all tracked components and
+    /// checks only the hidden VehicleObjects' own subtrees for newly rebuilt renderers/colliders/decals.
+    static void EnforceNow()
+    {
+        if (!Active || PhotoShot.Capturing || DrawingSheet.Capturing) return;
+        float opacity = CurrentOpacity();
+        lastModeOpacity = opacity;
+        bool ghost = PartVisibilityState.IsGhostMode(opacity);
+        var mat = ghost ? EnsureGhostMaterial(opacity) : null;
+        if (ghost && mat == null) ghost = false;
+
+        foreach (var entry in renderers.Values)
+            ApplyRendererMode(entry, ghost, mat);
+        foreach (var c in colliders.Values)
+            try { if (c != null && c.enabled) c.enabled = false; } catch { }
+        foreach (var d in projectors.Values)
+            try { if (d != null && d.enabled) d.enabled = false; } catch { }
+
+        // Catch any newly rebuilt renderer/collider/decal on hidden parts on the exact same frame before rendering.
+        for (int i = 0; i < hiddenParts.Count; i++)
+        {
+            var part = hiddenParts[i];
+            if (part == null) continue;
+            try
+            {
+                var partPtr = part.Pointer;
+                foreach (var r in part.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null || r.GetComponentInParent<VehicleObject>()?.Pointer != partPtr) continue;
+                    if (!renderers.TryGetValue(r.Pointer, out var entry))
+                    {
+                        if (!r.enabled) continue;
+                        entry = new SavedRenderer(r, r.sharedMaterials, r.shadowCastingMode);
+                        renderers[r.Pointer] = entry;
+                    }
+                    ApplyRendererMode(entry, ghost, mat);
+                }
+                foreach (var c in part.GetComponentsInChildren<Collider>(true))
+                {
+                    if (c == null || !c.enabled || c.GetComponentInParent<VehicleObject>()?.Pointer != partPtr) continue;
+                    if (!colliders.ContainsKey(c.Pointer)) colliders[c.Pointer] = c;
+                    c.enabled = false;
+                }
+                foreach (var d in part.GetComponentsInChildren<DecalProjector>(true))
+                {
+                    if (d == null || !d.enabled || d.GetComponentInParent<VehicleObject>()?.Pointer != partPtr) continue;
+                    if (!projectors.ContainsKey(d.Pointer)) projectors[d.Pointer] = d;
+                    d.enabled = false;
+                }
+            }
+            catch { }
+        }
     }
 
     internal static void RefreshOpacity()
@@ -202,16 +289,17 @@ internal static class IsolateView
             if (r == null) return;
             if (ghost && mat != null)
             {
-                if (!entry.Ghosted)
+                bool needsSwap = !entry.Ghosted || r.sharedMaterial == null || r.sharedMaterial.Pointer != mat.Pointer;
+                if (needsSwap)
                 {
                     int count = Math.Max(1, entry.SharedMaterials?.Length ?? 1);
                     var arr = new Il2CppReferenceArray<Material>(count);
                     for (int i = 0; i < count; i++) arr[i] = mat;
                     r.sharedMaterials = arr;
-                    r.shadowCastingMode = ShadowCastingMode.Off;
                     entry.Ghosted = true;
                 }
-                r.enabled = true;
+                if (r.shadowCastingMode != ShadowCastingMode.Off) r.shadowCastingMode = ShadowCastingMode.Off;
+                if (!r.enabled) r.enabled = true;
             }
             else
             {
@@ -221,7 +309,7 @@ internal static class IsolateView
                     r.shadowCastingMode = entry.ShadowMode;
                     entry.Ghosted = false;
                 }
-                r.enabled = false;
+                if (r.enabled) r.enabled = false;
             }
         }
         catch { }
@@ -246,10 +334,20 @@ internal static class IsolateView
 
     static void ApplyHidden(DesignEditor editor)
     {
-        var design = editor.AllParts().Select(p => p.Pointer).ToHashSet();
+        hiddenPartPtrs.Clear();
+        hiddenParts.Clear();
+        var allParts = editor.AllParts().ToList();
+        var design = new HashSet<IntPtr>(allParts.Count);
+        foreach (var p in allParts)
+        {
+            design.Add(p.Pointer);
+            if (state.IsHidden((int)p.VUID) && hiddenPartPtrs.Add(p.Pointer))
+                hiddenParts.Add(p);
+        }
+
         // A part's own renderers, colliders and decals: those whose nearest part is it (a part's children are parts too).
         bool ShouldHide(Component c) =>
-            c != null && c.GetComponentInParent<VehicleObject>() is { } part && design.Contains(part.Pointer) && state.IsHidden((int)part.VUID);
+            c != null && c.GetComponentInParent<VehicleObject>() is { } part && design.Contains(part.Pointer) && hiddenPartPtrs.Contains(part.Pointer);
 
         // Restore any previously hidden components whose part is no longer in the hidden set (e.g. re-isolating a different subset).
         foreach (var ptr in renderers.Keys.ToList())
@@ -274,39 +372,7 @@ internal static class IsolateView
             if (!keepHidden) { try { if (d != null) d.enabled = true; } catch { } projectors.Remove(ptr); }
         }
 
-        float opacity = CurrentOpacity();
-        lastModeOpacity = opacity;
-        bool ghost = PartVisibilityState.IsGhostMode(opacity);
-        var mat = ghost ? EnsureGhostMaterial(opacity) : null;
-        if (ghost && mat == null) ghost = false;
-
-        foreach (var o in UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Renderer>()))
-        {
-            if (o?.TryCast<Renderer>() is not { } r || !ShouldHide(r)) continue;
-            if (!renderers.TryGetValue(r.Pointer, out var entry))
-            {
-                if (!r.enabled) continue;
-                entry = new SavedRenderer(r, r.sharedMaterials, r.shadowCastingMode);
-                renderers[r.Pointer] = entry;
-            }
-            ApplyRendererMode(entry, ghost, mat);
-        }
-        foreach (var o in UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Collider>()))
-        {
-            if (o?.TryCast<Collider>() is { enabled: true } c && ShouldHide(c))
-            {
-                if (!colliders.ContainsKey(c.Pointer)) colliders[c.Pointer] = c;
-                c.enabled = false;
-            }
-        }
-        foreach (var o in UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<DecalProjector>()))
-        {
-            if (o?.TryCast<DecalProjector>() is { enabled: true } d && ShouldHide(d))
-            {
-                if (!projectors.ContainsKey(d.Pointer)) projectors[d.Pointer] = d;
-                d.enabled = false;
-            }
-        }
+        EnforceNow();
     }
 
     static void RestoreAll()
@@ -316,7 +382,8 @@ internal static class IsolateView
         foreach (var c in colliders.Values) try { if (c != null) c.enabled = true; } catch { }
         foreach (var d in projectors.Values) try { if (d != null) d.enabled = true; } catch { }
         renderers.Clear(); colliders.Clear(); projectors.Clear();
-        target = IntPtr.Zero; next = 0; lastModeOpacity = -1f;
+        hiddenPartPtrs.Clear(); hiddenParts.Clear();
+        target = IntPtr.Zero; lastModeOpacity = -1f;
     }
 
     /// Everything hidden back on (parts the game has since rebuilt are new objects, shown already).

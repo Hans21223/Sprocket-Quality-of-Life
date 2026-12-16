@@ -51,11 +51,12 @@ public static class RightClickMenu
             item.Run();
             return;
         }
-        if (mouse.rightButton.wasPressedThisFrame) { pressedAt = Held() ? at : null; pressedTime = Time.unscaledTime; }
-        if (pressedAt is not { } from || !mouse.rightButton.wasReleasedThisFrame) return;
+        var trigger = TriggerButton(mouse);
+        if (trigger.wasPressedThisFrame) { pressedAt = Held() ? at : null; pressedTime = Time.unscaledTime; }
+        if (pressedAt is not { } from || !trigger.wasReleasedThisFrame) return;
         pressedAt = null;
         bool click = (at - from).magnitude < 6 && Time.unscaledTime - pressedTime < 0.35f;
-        // Not over the game's panels, not during a move, turn or scale (a right click may cancel it), not while typing.
+        // Not over the game's panels, not during a move, turn or scale, not while typing.
         if (!click || Time.frameCount - Hotkeys.TransformFrame <= 2 || MeshTools.Typing()
             || UnityEngine.EventSystems.EventSystem.current?.IsPointerOverGameObject() == true) return;
         if (Build() is { Count: > 0 } menu) Place(menu, at); // every item left out: no menu
@@ -63,8 +64,16 @@ public static class RightClickMenu
 
     // ---------- what opens it, what it shows (Mod Options) ----------
 
-    /// Held with the right click that opens the menu.
+    /// Held with the trigger click that opens the menu.
     internal static readonly string[] Holds = { "Ctrl", "Alt", "Shift", "Off" };
+    internal static readonly string[] Buttons = { "Left", "Right", "Middle" };
+
+    static UnityEngine.InputSystem.Controls.ButtonControl TriggerButton(Mouse mouse) => (Plugin.MenuButton?.Value ?? "Left") switch
+    {
+        "Right" => mouse.rightButton,
+        "Middle" => mouse.middleButton,
+        _ => mouse.leftButton,
+    };
 
     static bool Held() => Keyboard.current is { } keys && (Plugin.MenuOpens?.Value ?? "Ctrl") switch
     {
@@ -73,6 +82,18 @@ public static class RightClickMenu
         "Off" => false,
         _ => keys.ctrlKey.isPressed,
     };
+
+    /// Suppresses Sprocket's native selection clicks while the quick menu is open or its modifier+button trigger is active
+    /// in the 3D viewport, so opening the menu never alters selection underneath.
+    static bool SuppressGameSelect()
+    {
+        if (Open) return true;
+        if (EditorModal.BlocksInput || MeshTools.Typing() || Time.frameCount - Hotkeys.TransformFrame <= 2) return false;
+        if (Mouse.current is not { } mouse || !Held()) return false;
+        var btn = TriggerButton(mouse);
+        if (!btn.isPressed && !btn.wasPressedThisFrame && !btn.wasReleasedThisFrame) return false;
+        return UnityEngine.EventSystems.EventSystem.current?.IsPointerOverGameObject() != true;
+    }
 
     /// Items left out of the menu, as "Section/Item".
     static HashSet<string> Hidden() => new((Plugin.MenuHidden?.Value ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries));
@@ -380,4 +401,26 @@ public static class RightClickMenu
     // The shape editor reads Invert through IMeshEditInputProvider.InvertSelection (SelectInverse never reached it).
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.InvertSelection))]
     static void InvertSelection(GameInputState __0, ref bool __result) => Answer("SelectInverse", __0, ref __result);
+
+    // Suppress native selection clicks when the quick menu's modifier+mouse trigger is active so selection doesn't change.
+    [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.Select))]
+    static void SuppressSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    {
+        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+    }
+    [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.ExtendSelect))]
+    static void SuppressExtendSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    {
+        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+    }
+    [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.LoopSelect))]
+    static void SuppressLoopSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    {
+        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+    }
+    [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.PlateSelect))]
+    static void SuppressPlateSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    {
+        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+    }
 }

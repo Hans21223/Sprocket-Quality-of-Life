@@ -983,6 +983,11 @@ public sealed class DesignEditor : MonoBehaviour
         pending = core.Load(serializer!.DeserializeJSON(recoveryJson), Il2CppSystem.Threading.CancellationToken.None);
     }
 
+    public void LateUpdate()
+    {
+        Ui.Guard("Part visibility", IsolateView.EnforceLate);
+    }
+
     public void OnDestroy()
     {
         Ui.Guard("Part visibility", IsolateView.LeftEditor);

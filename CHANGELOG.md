@@ -1,3 +1,9 @@
+# Quality of Life 1.13.1
+
+- **Hidden parts (`F2` / `F3`) fix:** stopped hidden parts from flashing solid on face selection or edits and made them truly unclickable (auto-deselects on `F2`, blocks hover/selection candidates, and enforces hidden/ghost state immediately on `ApplyOverlay` and every frame in `LateUpdate`).
+- **Reorganized Mod Options:** cleaner 9-tab layout (`General`, `View & Light`, `Building`, `Selection`, `Snap Assist`, `Quick Menu`, `Photos`, `Keys`, `System`) so no page overflows and all keybind tabs live together under `Keys`.
+- **Quick Menu overlap fix:** now defaults to `Ctrl + Left-Click` (configurable `Left` / `Right` / `Middle` + modifier in **Mod Options > Quick Menu**) and suppresses overlapping native selection clicks underneath.
+
 # Quality of Life 1.13.0
 
 - **Consistent drawing sheet sizing (F9):** constrains both sheet width and height, caps max scale so compact vehicles and the 1 m ruler stay proportional, isolates motion-arc padding per view, snaps scale for crisp grid/ruler ticks, aligns view labels and dimensions cleanly, and filters non-geometry renderers out of bounds.

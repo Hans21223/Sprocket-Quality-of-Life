@@ -14,7 +14,7 @@ namespace SprocketQoL;
 [BepInDependency(ModApi.Guid, BepInDependency.DependencyFlags.SoftDependency)] // Sprocket Mod API, if installed (ModApi.cs)
 public sealed class Plugin : BasePlugin
 {
-    internal const string Version = "1.13.0";
+    internal const string Version = "1.13.1";
     internal static ManualLogSource ModLog = null!;
     internal static ConfigEntry<bool>? AutoUpdate;
     internal static ConfigEntry<string>? Folded;
@@ -44,7 +44,7 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<bool>? RecordDrives, StopNaNs;
     internal static ConfigEntry<string>? PanelMode, PanelPosition, ShortcutsPosition;
     internal static ConfigEntry<string>? PhotoResolution, PhotoMethod;
-    internal static ConfigEntry<string>? MenuOpens, MenuHidden;
+    internal static ConfigEntry<string>? MenuOpens, MenuButton, MenuHidden;
     public override void Load()
     {
         ModLog = Log;
@@ -111,8 +111,11 @@ public sealed class Plugin : BasePlugin
         PanelPosition = Config.Bind("Panels", "QoL panel position", "", "Saved screen position of the QoL panel (empty = default right side).");
         ShortcutsPosition = Config.Bind("Panels", "Shortcuts box position", "", "Saved screen position of the Shortcuts box (empty = beside the part panel).");
         MenuOpens = Config.Bind("Right-click menu", "Opens with", "Ctrl", new ConfigDescription(
-            "Modifier key held while right-clicking (without dragging) to open the quick menu: Ctrl, Alt, Shift, or Off.",
+            "Modifier key held with the quick menu mouse button (without dragging): Ctrl, Alt, Shift, or Off.",
             new AcceptableValueList<string>(RightClickMenu.Holds)));
+        MenuButton = Config.Bind("Right-click menu", "Mouse button", "Left", new ConfigDescription(
+            "Mouse button held with the modifier key to open the quick menu: Left, Right, or Middle.",
+            new AcceptableValueList<string>(RightClickMenu.Buttons)));
         MenuHidden = Config.Bind("Right-click menu", "Hidden items", "", "Right-click menu items hidden by the user (Section/Item, separated by |).");
         ToolSettings.Load(Config);
         MeshTools.RegisterPrecisionSettings();
@@ -128,7 +131,7 @@ public sealed class Plugin : BasePlugin
         AddComponent<DriveRecorder>();
         var harmony = new Harmony("local.sprocket.qol");
         var features = new[] { typeof(InspectorSection), typeof(MassMarkers), typeof(TurretDriveRepair), typeof(TurretMotorLifecycle), typeof(ShapeTools), typeof(RestoreSection), typeof(UndoStepLifetime), typeof(HoleQuality), typeof(MeshTools), typeof(MeshSelection), typeof(BuildAssist), typeof(WorkshopLibrary), typeof(MergeFaces), typeof(Hotkeys), typeof(TurretCopy), typeof(GunLength), typeof(GearSpeeds), typeof(PartPaint), typeof(PartPaint.SavedPaintLoad), typeof(ImageAddresses), typeof(DrawingSheet.NoHover), typeof(DrawingSettings), typeof(RotationSnap), typeof(MirrorMerge), typeof(MirrorSplit), typeof(ObjTransfer), typeof(ModOptions), typeof(NativePanels), typeof(RightClickMenu), typeof(PlayReport) };
-        features = features.Concat(new[] { typeof(CommandPalette), typeof(PartPatterns), typeof(CameraPrecision), typeof(MirrorRivets) }).ToArray();
+        features = features.Concat(new[] { typeof(CommandPalette), typeof(PartPatterns), typeof(CameraPrecision), typeof(MirrorRivets), typeof(IsolateView) }).ToArray();
         // One hook at a time: a game method a game update removed turns off that hook only (Mod Options > Compatibility).
         foreach (var feature in features) Hooks.Attach(harmony, feature);
         // The engine panel's class moved assembly in Sprocket 0.2.56: found while the game runs (EngineEditor), not named.

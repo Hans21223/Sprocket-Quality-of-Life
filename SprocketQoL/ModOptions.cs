@@ -43,6 +43,15 @@ internal static class ModOptions
     static readonly List<object> keepOther = new();
     static string? capturing;                                    // the action waiting for its new key
 
+    static int part;
+    static int keyTab;
+    static int keyPage;
+    static int menuSection;
+    static readonly string[] Parts = { "General", "View & Light", "Building", "Selection", "Snap Assist", "Quick Menu", "Photos", "Keys", "System" };
+    static readonly string[] KeyTabs = { "Tool keys", "Editing keys", "Game keys" };
+    static readonly HashSet<string> EditingGroups = new() { "View", "Mesh", "Selection", "Add-ons" };
+    static readonly List<Il2CppSystem.Action<int>> keepInts = new();
+
     /// The page's class made known to the game's runtime (once, before the settings screen first opens).
     internal static void Register()
     {
@@ -81,7 +90,7 @@ internal static class ModOptions
     /// Every frame while the page shows: a waiting key takes the next one pressed.
     internal static void Tick(ModOptionsMenu page)
     {
-        if (part == 9 && UnityEngine.Object.FindObjectOfType<SettingsMenu>() is { } menu) GameControlBindings.Tick(menu);
+        if (part == 7 && keyTab == 2 && UnityEngine.Object.FindObjectOfType<SettingsMenu>() is { } menu) GameControlBindings.Tick(menu);
         if (capturing == null || Keyboard.current is not { } keys) return;
         if (Keybinds.Capture(capturing, keys) != Keybinds.Captured.Nothing) { capturing = null; page.GUIRepaint = true; }
     }
@@ -93,76 +102,87 @@ internal static class ModOptions
         UnityAction Act(Action a) { var c = Ui.Callback(a); keep.Add(c); return c; }
         void Redraw() => page.GUIRepaint = true;
 
-        // Short pages: the settings screen doesn't scroll, so a long page runs under its Accept / Apply buttons.
+        // Short pages: the settings screen doesn't scroll, so each tab stays compact above Accept / Apply.
         ui.Header("Quality of Life");
+        part = Math.Clamp(part, 0, Parts.Length - 1);
         var pick = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i => { part = i; Stop(); Redraw(); }))!;
         keepInts.Add(pick);
         ui.TabGroup(pick, part, Parts);
-        if (part == 2) { Settings(ui); return; }
-        if (part == 3) { Compatibility(ui, Redraw); return; }
-        if (part == 4) { Photos(ui, Redraw); return; }
-        if (part == 5) { RightClick(ui, Redraw); return; }
-        if (part == 6) { Selection(ui); return; }
-        if (part == 7) { Predictive(ui); return; }
-        if (part == 8) { Workshop(ui); return; }
-        if (part == 9)
-        {
-            if (UnityEngine.Object.FindObjectOfType<SettingsMenu>() is { } menu) GameControlBindings.Draw(ui, menu, Redraw);
-            else ui.InfoField("Open Settings while in the builder or driving to edit base-game controls.", 2);
-            return;
-        }
 
-        ui.InfoField(capturing != null
-            ? $"Press a new key for {Keybinds.All.First(b => b.Id == capturing).Name} (add Ctrl, Shift, or Alt if wanted). Esc cancels; Backspace clears."
-            : "Click any key to rebind it, then press the new key. Changes save immediately. Red = shared key.", 2);
-        var shared = Keybinds.Shared();
-        var shownKeys = Keybinds.All.Where(b => EditingGroups.Contains(b.Group) == (part == 1)).ToArray();
-        int pageCount = Math.Max(1, (shownKeys.Length + 15) / 16);
-        keyPage = Math.Clamp(keyPage, 0, pageCount - 1);
-        if (pageCount > 1)
+        switch (part)
         {
-            var pageTip = new UITooltip("More keybindings", "Show the next page of keybindings.");
-            ui.Button($"Page {keyPage + 1}/{pageCount} — Next", Act(() => { keyPage = (keyPage + 1) % pageCount; Redraw(); }), ref pageTip);
+            case 0: General(ui, Act); return;
+            case 1: ViewLight(ui); return;
+            case 2: Building(ui); return;
+            case 3: Selection(ui); return;
+            case 4: SnapAssist(ui); return;
+            case 5: QuickMenu(ui, Redraw); return;
+            case 6: Photos(ui, Redraw); return;
+            case 7: Keys(ui, Act, Redraw); return;
+            case 8: SystemTab(ui, Redraw); return;
         }
-        foreach (var group in shownKeys.Skip(keyPage * 16).Take(16).GroupBy(b => b.Group))
-        {
-            ui.Header(group.Key);
-            ui.ColumnCount = 2;
-            foreach (var b in group)
-            {
-                string id = b.Id;
-                bool clash = shared.Contains(id);
-                ui.InfoField(b.Name, 1, clash ? new Color(1f, 0.5f, 0.45f) : new Color(0.85f, 0.85f, 0.82f));
-                var tip = new UITooltip(b.Name, $"{b.Group}. Default: {(b.Default.Length == 0 ? "None" : b.Default)}. Click to rebind.");
-                ui.Button(id == capturing ? "Press a key..." : Keybinds.Shown(id) + (clash ? " (shared)" : ""), Act(() => { capturing = id; Redraw(); }), ref tip);
-            }
-            ui.ColumnCount = 1;
-        }
-        var resetTip = new UITooltip("Reset all keys", "Reset all QoL keys to their defaults.");
-        ui.Button("Reset all keys to defaults", Act(() => { foreach (var b in Keybinds.All) Keybinds.Reset(b.Id); capturing = null; Redraw(); }), ref resetTip);
     }
 
-    static int part;
-    static int keyPage;
-    static readonly string[] Parts = { "Tool keys", "Editing keys", "Settings", "Compatibility", "Photos", "Right-click menu", "Selection", "Build assist", "Workshop", "Game keys" };
-    static readonly HashSet<string> EditingGroups = new() { "View", "Mesh", "Selection", "Add-ons" };
-    static readonly List<Il2CppSystem.Action<int>> keepInts = new();
-
-    static void Workshop(IGUIElementDrawer ui)
+    static void General(IGUIElementDrawer ui, Func<Action, UnityAction> act)
     {
-        ui.Header("QoL Workshop");
+        ui.Header("Tools");
         var tip = new UITooltip("Workshop", "Manage tool presets, saved part groups, clipboard history, selection sets, and backups.");
-        var workshop=Ui.Callback(WorkshopLibrary.Open); keep.Add(workshop);
-        ui.Button($"Open Workshop ({Keybinds.Shown("workshop")})", workshop, ref tip);
+        ui.Button($"Open Workshop ({Keybinds.Shown("workshop")})", act(WorkshopLibrary.Open), ref tip);
         var searchTip = new UITooltip("Search tools", "Search all editor tools, favourites, and recent actions.");
-        var search=Ui.Callback(CommandPalette.Open); keep.Add(search);
-        ui.Button($"Search tools ({Keybinds.Shown("commandSearch")})", search, ref searchTip);
-        ui.Header("Builder");
-        Slider(ui, Plugin.DesignerCameraPercent, "Camera speed (%)", 1, 100, 1);
+        ui.Button($"Search tools ({Keybinds.Shown("commandSearch")})", act(CommandPalette.Open), ref searchTip);
+        var placeTip = new UITooltip("Reset positions", "Moves the QoL panel and Shortcuts box back to their default screen positions.");
+        ui.Button("Reset panel & shortcuts positions", act(() =>
+        {
+            if (Plugin.PanelPosition != null) Plugin.PanelPosition.Value = "";
+            if (Plugin.ShortcutsPosition != null) Plugin.ShortcutsPosition.Value = "";
+            QolPanel.Close();
+        }), ref placeTip);
+
+        ui.Header("Interface");
+        Toggle(ui, Plugin.ShowHotkeys, "Hotkeys box", "Show the Shortcuts box beside editable structure panels (F1 toggles it).");
+        Toggle(ui, Plugin.RotationAngle, "Rotation angle", "Show the current rotation angle next to the cursor while rotating parts or points.");
+        Toggle(ui, Plugin.PartMassMarkers, "Mass markers", "Show per-part blue mass markers when the editor's COM view filter is on.");
         Slider(ui, Plugin.UiScalePercent, "UI scale (%)", 50, 200, 5);
-        ui.InfoField("Camera speed affects only the builder camera. UI scale resizes game panels and QoL windows.", 2);
-        ui.InfoField("Tool settings are saved automatically. Use Workshop presets to save and switch between setups.", 2);
-        ui.InfoField("Tip: Open a structure's Precision & Measurements panel for exact lengths, edge sliding, and mesh health.", 3);
+        Slider(ui, Plugin.DesignerCameraPercent, "Camera speed (%)", 1, 100, 1);
+        if (Plugin.BackupsKept is { } backups)
+        {
+            var change = Ui.FloatCallback(v => backups.Value = (int)MathF.Round(v));
+            keepFloats.Add(change);
+            ui.Slider("Backups (0: all)", backups.Value, 0, 500, change);
+        }
+        ui.InfoField("Camera speed affects only the builder camera. Tool settings save automatically.", 2);
+    }
+
+    static void ViewLight(IGUIElementDrawer ui)
+    {
+        ui.Header("Visibility & lighting");
+        Slider(ui, Plugin.HiddenPartOpacity, "Hide opacity (%)", 0, 100, 5, IsolateView.RefreshOpacity);
+        Slider(ui, Plugin.FlashlightPercent, "Flashlight (%)", 5, 300, 5);
+        Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1);
+        Toggle(ui, Plugin.StopNaNs, "Black box fix", "Fix black boxes caused by smoke and fire on some GPUs (enables Stop NaNs on cameras; slight GPU cost).");
+        ui.InfoField("Light brightness is % of sunlight. Hide opacity 0% makes F2/F3 hidden parts completely invisible.", 2);
+
+        ui.Header("Orthographic view");
+        MeshTools.DrawViewOptions(ui, keepOther.Add);
+    }
+
+    static void Building(IGUIElementDrawer ui)
+    {
+        ui.Header("Snapping");
+        Toggle(ui, Plugin.RelativeSnap, "Relative snap", "Move snapped points in grid steps from their starting position instead of snapping them onto the world grid.");
+        Slider(ui, Plugin.RotationSnap, "Rotation snap (°)", 0, 45, 0.5f);
+        ui.InfoField("Set Rotation snap to 0 for Sprocket's default step.", 1);
+
+        ui.Header("Mirror");
+        Toggle(ui, Plugin.MirrorMerge, "Mirror merge", "When Mirror is on, Merge (M) also merges the matching points on the other side.");
+        Toggle(ui, Plugin.MirrorSplit, "Mirror split", "When Mirror is on, Split also cuts the matching edge on the other side.");
+        Toggle(ui, Plugin.MirrorRivets, "Mirror rivets", "With Mirror on, rivet edits also apply to the opposite side.");
+        Toggle(ui, Plugin.TurretMirror, "Turret mirror", "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.");
+
+        if (!SlideAssist.Available) return;
+        ui.Header("Slide");
+        Toggle(ui, Plugin.SlidePanel, "Slide panel", "Shows a small popup after an edge slide to tweak amount, Even, Flip, and Clamp. While sliding, type a percentage or hold Apply prediction to align.");
+        Toggle(ui, Plugin.SlideAfterCut, "Slide after cut", "Automatically starts sliding a single loop cut right after creating it. Right-click keeps it centred.");
     }
 
     static void Selection(IGUIElementDrawer ui)
@@ -174,11 +194,10 @@ internal static class ModOptions
         Toggle(ui, MeshAssistSettings.HoverHighlight, "Hover highlight", "Highlight the point or edge your click will select.");
         Toggle(ui, Plugin.HoverMeasurements, "Hover measure", "Show edge length (mm) and face slope angle (°) next to the cursor in freeform mode.");
         Toggle(ui, MeshAssistSettings.CyclePicking, "Cycle overlaps", $"Press {Keybinds.Shown("cycleSelection")} to cycle between overlapping points or edges.");
-        ui.InfoField("Click radius stays the same size on screen at any zoom. Lower = more precise; higher = easier to click.", 3);
-        ui.InfoField("Surface allowance lets you grab seam points tucked slightly behind a plate (0 = visible only; use X-ray for deeper parts).", 3);
+        ui.InfoField("Click radius stays the same size on screen at any zoom. Surface allowance grabs seam points slightly behind a plate (0 = visible only).", 3);
     }
 
-    static void Predictive(IGUIElementDrawer ui)
+    static void SnapAssist(IGUIElementDrawer ui)
     {
         ui.Header("Snap predictions");
         Toggle(ui, Plugin.PredictiveBuild, "Predict moves", "Preview nearby snap targets while moving points, edges, or faces. Hold Apply prediction to snap.");
@@ -188,23 +207,40 @@ internal static class ModOptions
         Toggle(ui, MeshAssistSettings.CrossPartTargets, "Other parts", "Allow snap suggestions from other plate structures on the vehicle.");
         Toggle(ui, MeshAssistSettings.EdgeSurfaceTargets, "Anywhere on edges", "Suggest the closest point anywhere along a nearby edge.");
         Toggle(ui, MeshAssistSettings.FaceSurfaceTargets, "Face surfaces", "Suggest the closest point on a nearby face.");
-        ui.InfoField($"Move a point, edge, or face near a target to preview a snap. Hold {Keybinds.Shown("applyPrediction")} to snap, then confirm the move.", 3);
-        ui.InfoField("Respects axis locks, Mirror, and X-ray, and undoes cleanly with Ctrl+Z.", 2);
-        ui.InfoField("Rebind 'Apply prediction' under Editing keys. Off by default.", 1);
+        ui.InfoField($"Hold {Keybinds.Shown("applyPrediction")} while moving to snap to the suggested target (rebind under Keys > Editing keys).", 2);
+    }
 
-        // What QoL adds to the editor's Mirror: off, each side is left as built (an asymmetric turret, a one-sided cut).
-        ui.Header("Mirror");
-        Toggle(ui, Plugin.MirrorMerge, "Mirror merge", "When Mirror is on, Merge (M) also merges the matching points on the other side.");
-        Toggle(ui, Plugin.MirrorSplit, "Mirror split", "When Mirror is on, Split also cuts the matching edge on the other side.");
-        Toggle(ui, Plugin.MirrorRivets, "Mirror rivets", "With Mirror on, rivet edits also apply to the opposite side.");
-        Toggle(ui, Plugin.TurretMirror, "Turret mirror", "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.");
+    static void QuickMenu(IGUIElementDrawer ui, Action redraw)
+    {
+        ui.Header("Trigger");
+        ui.InfoField("Hold the modifier and click the chosen mouse button (without dragging) to open the quick menu. Set to Off to disable.", 2);
+        Choice(ui, redraw, Plugin.MenuOpens, RightClickMenu.Holds);
+        Choice(ui, redraw, Plugin.MenuButton, RightClickMenu.Buttons);
+        var controlsTip = new UITooltip("Base-game controls", "Change Sprocket's built-in keys and mouse buttons. Uses Apply, Accept, and Cancel.");
+        var controls = Ui.Callback(() => { part = 7; keyTab = 2; Stop(); redraw(); }); keep.Add(controls);
+        ui.Button("Edit base-game controls", controls, ref controlsTip);
 
-        // The game's edge and vertex slide (Sprocket 0.2.57 and later): while sliding, the amount shows by the mouse, digits
-        // type it in percent, and holding Apply prediction lines the point up with another. Stable has no slide.
-        if (!SlideAssist.Available) return;
-        ui.Header("Slide");
-        Toggle(ui, Plugin.SlidePanel, "Slide panel", "Shows a small popup after an edge slide to tweak amount, Even, Flip, and Clamp. While sliding, type a percentage or hold Apply prediction to align.");
-        Toggle(ui, Plugin.SlideAfterCut, "Slide after cut", "Automatically starts sliding a single loop cut right after creating it. Right-click keeps it centred.");
+        var sections = RightClickMenu.Sections.ToList();
+        ui.Header("Items shown");
+        var pick = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i => { menuSection = i; redraw(); }))!;
+        keepInts.Add(pick);
+        menuSection = Math.Clamp(menuSection, 0, sections.Count - 1);
+        ui.TabGroup(pick, menuSection, sections.Select(s => s.Key).ToArray());
+        ui.ColumnCount = 2;
+        foreach (var label in sections[menuSection])
+        {
+            string section = sections[menuSection].Key;
+            bool shown = RightClickMenu.Shows(section, label);
+            var flip = Ui.Callback(() => { RightClickMenu.Show(section, label, !shown); redraw(); });
+            keep.Add(flip);
+            var itemTip = new UITooltip(label, "Click to show or hide this action in the quick menu. Saves immediately.");
+            ui.Button($"{label}: {(shown ? "shown" : "hidden")}", flip, ref itemTip);
+        }
+        ui.ColumnCount = 1;
+        var all = Ui.Callback(() => { if (Plugin.MenuHidden != null) Plugin.MenuHidden.Value = ""; redraw(); });
+        keep.Add(all);
+        var tip = new UITooltip("Show all items", "Restore all hidden items to the quick menu.");
+        ui.Button("Show all items", all, ref tip);
     }
 
     static void Photos(IGUIElementDrawer ui, Action redraw)
@@ -218,6 +254,80 @@ internal static class ModOptions
         ui.InfoField($"Press {Keybinds.Shown("photo")} in Photo Mode to capture. Settings save immediately.", 2);
     }
 
+    static void Keys(IGUIElementDrawer ui, Func<Action, UnityAction> act, Action redraw)
+    {
+        keyTab = Math.Clamp(keyTab, 0, KeyTabs.Length - 1);
+        var pickKey = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i => { keyTab = i; keyPage = 0; Stop(); redraw(); }))!;
+        keepInts.Add(pickKey);
+        ui.TabGroup(pickKey, keyTab, KeyTabs);
+
+        if (keyTab == 2)
+        {
+            if (UnityEngine.Object.FindObjectOfType<SettingsMenu>() is { } menu) GameControlBindings.Draw(ui, menu, redraw);
+            else ui.InfoField("Open Settings while in the builder or driving to edit base-game controls.", 2);
+            return;
+        }
+
+        ui.InfoField(capturing != null
+            ? $"Press a new key for {Keybinds.All.First(b => b.Id == capturing).Name} (add Ctrl, Shift, or Alt if wanted). Esc cancels; Backspace clears."
+            : "Click any key to rebind it, then press the new key. Changes save immediately. Red = shared key.", 2);
+        var shared = Keybinds.Shared();
+        var shownKeys = Keybinds.All.Where(b => EditingGroups.Contains(b.Group) == (keyTab == 1)).ToArray();
+        int pageCount = Math.Max(1, (shownKeys.Length + 13) / 14);
+        keyPage = Math.Clamp(keyPage, 0, pageCount - 1);
+        if (pageCount > 1)
+        {
+            var pageTip = new UITooltip("More keybindings", "Show the next page of keybindings.");
+            ui.Button($"Page {keyPage + 1}/{pageCount} — Next", act(() => { keyPage = (keyPage + 1) % pageCount; redraw(); }), ref pageTip);
+        }
+        foreach (var group in shownKeys.Skip(keyPage * 14).Take(14).GroupBy(b => b.Group))
+        {
+            ui.Header(group.Key);
+            ui.ColumnCount = 2;
+            foreach (var b in group)
+            {
+                string id = b.Id;
+                bool clash = shared.Contains(id);
+                ui.InfoField(b.Name, 1, clash ? new Color(1f, 0.5f, 0.45f) : new Color(0.85f, 0.85f, 0.82f));
+                var tip = new UITooltip(b.Name, $"{b.Group}. Default: {(b.Default.Length == 0 ? "None" : b.Default)}. Click to rebind.");
+                ui.Button(id == capturing ? "Press a key..." : Keybinds.Shown(id) + (clash ? " (shared)" : ""), act(() => { capturing = id; redraw(); }), ref tip);
+            }
+            ui.ColumnCount = 1;
+        }
+        var resetTip = new UITooltip("Reset all keys", "Reset all QoL keys to their defaults.");
+        ui.Button("Reset all keys to defaults", act(() => { foreach (var b in Keybinds.All) Keybinds.Reset(b.Id); capturing = null; redraw(); }), ref resetTip);
+    }
+
+    static void SystemTab(IGUIElementDrawer ui, Action redraw)
+    {
+        ui.Header("Updates");
+        Toggle(ui, Plugin.AutoUpdate, "Auto update", "Check GitHub for newer Quality of Life releases on startup and install them automatically for the next launch.");
+        ui.InfoField($"Quality of Life {Plugin.Version}. {Updater.Status}", 1);
+        var checkTip = new UITooltip("Check now", "Check for a newer release now. Any update installs automatically for the next launch.");
+        var check = Ui.Callback(() => { Updater.Check(); redraw(); }); keep.Add(check);
+        ui.Button("Check for updates now", check, ref checkTip);
+
+        ui.Header("QoL part panel");
+        ui.InfoField("Fallback side panel showing QoL sections for selected parts. Automatic only opens it if a game update breaks the built-in part panel.", 2);
+        int mode = Array.IndexOf(QolPanel.Modes, QolPanel.Mode);
+        var pickMode = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i =>
+        {
+            if (Plugin.PanelMode != null) Plugin.PanelMode.Value = QolPanel.Modes[i];
+            redraw();
+        }))!;
+        keepInts.Add(pickMode);
+        ui.TabGroup(pickMode, Math.Max(0, mode), QolPanel.Modes);
+
+        ui.Header("Diagnostics & hooks");
+        Toggle(ui, Plugin.RecordDrives, "Record drives", "Log drivetrain physics data to BepInEx\\SprocketQoL-drives while driving (for troubleshooting).");
+        var failed = Hooks.Failures.ToList();
+        ui.InfoField(failed.Count == 0
+            ? $"All {Hooks.Attached} game hooks are active — everything is working normally."
+            : $"{Hooks.Attached} of {Hooks.Report.Count} game hooks attached. Unavailable features are listed below.", 2);
+        foreach (var f in failed.Take(8)) ui.InfoField($"{f.Feature}: {f.Hook}. {f.Error}", 2, new Color(1f, 0.6f, 0.5f));
+        if (failed.Count > 8) ui.InfoField($"...and {failed.Count - 8} more (BepInEx\\LogOutput.log lists them all).", 1);
+    }
+
     static void Choice(IGUIElementDrawer ui, Action redraw, ConfigEntry<string>? entry, string[] choices)
     {
         if (entry == null) return;
@@ -228,100 +338,6 @@ internal static class ModOptions
         }))!;
         keepInts.Add(pick);
         ui.TabGroup(pick, Math.Max(0, Array.IndexOf(choices, entry.Value)), choices);
-    }
-
-    static int menuSection;
-
-    /// The editor's right-click menu: what's held to open it, and which of its items show, a section at a time.
-    static void RightClick(IGUIElementDrawer ui, Action redraw)
-    {
-        ui.Header("Opens with");
-        ui.InfoField("Hold this key and right-click (without dragging) to open the quick menu. Set to Off to disable.", 2);
-        Choice(ui, redraw, Plugin.MenuOpens, RightClickMenu.Holds);
-        var controlsTip = new UITooltip("Base-game controls", "Change Sprocket's built-in keys and mouse buttons. Uses Apply, Accept, and Cancel.");
-        var controls = Ui.Callback(() => { part = 9; Stop(); redraw(); }); keep.Add(controls);
-        ui.Button("Edit base-game controls", controls, ref controlsTip);
-        var sections = RightClickMenu.Sections.ToList();
-        ui.Header("Items shown");
-        var pick = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i => { menuSection = i; redraw(); }))!;
-        keepInts.Add(pick);
-        menuSection = Math.Clamp(menuSection, 0, sections.Count - 1);
-        ui.TabGroup(pick, menuSection, sections.Select(s => s.Key).ToArray());
-        // Buttons, not checkboxes: the items' names are longer than a checkbox's label column.
-        ui.ColumnCount = 2;
-        foreach (var label in sections[menuSection])
-        {
-            string section = sections[menuSection].Key;
-            bool shown = RightClickMenu.Shows(section, label);
-            var flip = Ui.Callback(() => { RightClickMenu.Show(section, label, !shown); redraw(); });
-            keep.Add(flip);
-            var itemTip = new UITooltip(label, "Click to show or hide this action in the right-click menu. Saves immediately.");
-            ui.Button($"{label}: {(shown ? "shown" : "hidden")}", flip, ref itemTip);
-        }
-        ui.ColumnCount = 1;
-        var all = Ui.Callback(() => { if (Plugin.MenuHidden != null) Plugin.MenuHidden.Value = ""; redraw(); });
-        keep.Add(all);
-        var tip = new UITooltip("Show all items", "Restore all hidden items to the right-click menu.");
-        ui.Button("Show all items", all, ref tip);
-    }
-
-    /// What attached to the game (a game update can rename or remove what a hook needs), and QoL's own part panel.
-    static void Compatibility(IGUIElementDrawer ui, Action redraw)
-    {
-        var failed = Hooks.Failures.ToList();
-        ui.InfoField(failed.Count == 0
-            ? $"All {Hooks.Attached} game hooks are active — everything is working normally."
-            : $"{Hooks.Attached} of {Hooks.Report.Count} game hooks attached. Features listed below are disabled until QoL is updated for this game version.", 2);
-        ui.Header("Updates");
-        Toggle(ui, Plugin.AutoUpdate, "Auto update", "Check GitHub for newer Quality of Life releases on startup and install them automatically for the next launch.");
-        ui.InfoField($"Quality of Life {Plugin.Version}. {Updater.Status}", 1);
-        var checkTip = new UITooltip("Check now", "Check for a newer release now. Any update installs automatically for the next launch.");
-        var check = Ui.Callback(() => { Updater.Check(); redraw(); }); keep.Add(check);
-        ui.Button("Check for updates now", check, ref checkTip);
-        ui.Header("QoL part panel");
-        ui.InfoField("Fallback side panel showing QoL sections for selected parts. Automatic only opens it if a game update breaks the built-in part panel.", 3);
-        int mode = Array.IndexOf(QolPanel.Modes, QolPanel.Mode);
-        var pickMode = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i =>
-        {
-            if (Plugin.PanelMode != null) Plugin.PanelMode.Value = QolPanel.Modes[i];
-            redraw();
-        }))!;
-        keepInts.Add(pickMode);
-        ui.TabGroup(pickMode, Math.Max(0, mode), QolPanel.Modes);
-        ui.Header(failed.Count == 0 ? "All hooks active" : "Unavailable features");
-        foreach (var f in failed.Take(12)) ui.InfoField($"{f.Feature}: {f.Hook}. {f.Error}", 2, new Color(1f, 0.6f, 0.5f));
-        if (failed.Count > 12) ui.InfoField($"...and {failed.Count - 12} more (BepInEx\\LogOutput.log lists them all).", 1);
-    }
-
-    static void Settings(IGUIElementDrawer ui)
-    {
-        var placeTip = new UITooltip("Reset positions", "Moves the QoL panel and Shortcuts box back to their default screen positions.");
-        ui.Button("Reset panel & shortcuts positions", Ui.Callback(() =>
-        {
-            if (Plugin.PanelPosition != null) Plugin.PanelPosition.Value = "";
-            if (Plugin.ShortcutsPosition != null) Plugin.ShortcutsPosition.Value = "";
-            QolPanel.Close();
-        }), ref placeTip);
-        // Labels fit the game's label column (about 14 characters for a toggle, 17 for a slider); tooltips say the rest.
-        Toggle(ui, Plugin.ShowHotkeys, "Hotkeys box", "Show the Shortcuts box beside editable structure panels (F1 toggles it).");
-        Toggle(ui, Plugin.RotationAngle, "Rotation angle", "Show the current rotation angle next to the cursor while rotating parts or points.");
-        Toggle(ui, Plugin.PartMassMarkers, "Mass markers", "Show per-part blue mass markers when the editor's COM view filter is on.");
-        Toggle(ui, Plugin.RelativeSnap, "Relative snap", "Move snapped points in grid steps from their starting position instead of snapping them onto the world grid.");
-        ui.InfoField("Set Rotation snap to 0 for Sprocket's default. Light brightness is % of sunlight.", 1);
-        Slider(ui, Plugin.RotationSnap, "Rotation snap (°)", 0, 45, 0.5f);
-        Slider(ui, Plugin.HiddenPartOpacity, "Hide opacity (%)", 0, 100, 5, IsolateView.RefreshOpacity);
-        Slider(ui, Plugin.FlashlightPercent, "Flashlight (%)", 5, 300, 5);
-        Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1);
-        if (Plugin.BackupsKept is { } backups)
-        {
-            var change = Ui.FloatCallback(v => backups.Value = (int)MathF.Round(v));
-            keepFloats.Add(change);
-            ui.Slider("Backups (0: all)", backups.Value, 0, 500, change);
-        }
-        Toggle(ui, Plugin.StopNaNs, "Black box fix", "Fix black boxes caused by smoke and fire on some GPUs (enables Stop NaNs on cameras; slight GPU cost).");
-        Toggle(ui, Plugin.RecordDrives, "Record drives", "Log drivetrain physics data to BepInEx\\SprocketQoL-drives while driving (for troubleshooting).");
-        ui.Header("View");
-        MeshTools.DrawViewOptions(ui, keepOther.Add);
     }
 
     static void Toggle(IGUIElementDrawer ui, ConfigEntry<bool>? entry, string label, string tooltip)
