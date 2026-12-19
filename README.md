@@ -5,6 +5,8 @@
 Everything needed to write BepInEx mods for **Sprocket** (IL2CPP, Unity 6), with a working example:
 **Quality of Life**, which adds small tools to the vehicle editor's own panels.
 
+**Quality of Life 1.13.2** fixes **Mirror rivets** runaway duplicate spawning with Symmetry on, adds live **Rivet preview & snap** on hover and drag (with `Alt` to disable snap freely; toggleable in **Mod Options > Building**), and adds **`B` box-select delete** in rivet mode (deletes boxed rivets and mirrored partners in one `Ctrl+Z` step). See [CHANGELOG.md](CHANGELOG.md).
+
 **Quality of Life 1.13.1** fixes `F2`/`F3` hidden parts flashing on face selection and remaining clickable,
 reorganizes **Mod Options** into 9 cleaner tabs, and moves the **Quick Menu** default to `Ctrl + Left-Click`
 (configurable in **Mod Options > Quick Menu**) with native selection click suppression. See [CHANGELOG.md](CHANGELOG.md).

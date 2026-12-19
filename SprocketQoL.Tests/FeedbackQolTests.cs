@@ -110,6 +110,154 @@ static class FeedbackQolTests
         Check(redoPlan.Adds.Count == 0 && redoPlan.Connects.Count == 0 && redoPlan.Deletes.Count == 0 && redoPlan.Moves.Count == 0,
             "Redo with partner already moved produces an empty plan");
 
+        // Asymmetric / missing mirror face: FindMirrorFace returns -1 and Compute emits 0 adds/moves (no clamping feedback loop)
+        var asymmetricFaces = new[] { new Vector3(1.0f, 0.5f, 0f) }; // no left-side face
+        Check(RivetMirrorMath.FindMirrorFace(0, new Vector3(-1.0f, 0.5f, 0f), asymmetricFaces) == -1,
+            "asymmetric face returns -1 instead of snapping to unrelated face");
+        var asymPlan = RivetMirrorMath.Compute(initial, new[] { new RivetMirrorMath.Node(0, new Vector3(0.8f, 0.5f, 0f), 0, 1, -1, -1) }, asymmetricFaces);
+        Check(asymPlan.Adds.Count == 0 && asymPlan.Moves.Count == 0, "asymmetric face skips mirroring cleanly");
+
+        // Duplicate close points in final are deduplicated into a single mirror add
+        var dupClose = new[]
+        {
+            new RivetMirrorMath.Node(0, new Vector3(0.8f, 0.5f, 0.0f), 0, 1, -1, -1),
+            new RivetMirrorMath.Node(1, new Vector3(0.8005f, 0.5f, 0.0f), 0, 1, -1, -1),
+        };
+        var dedupPlan = RivetMirrorMath.Compute(initial, dupClose, faces);
+        Check(dedupPlan.Adds.Count == 1, $"close duplicate points deduplicate to 1 mirror add, got {dedupPlan.Adds.Count}");
+
+        // Generated (Auto) rivet nodes are completely ignored
+        var genNodes = new[]
+        {
+            new RivetMirrorMath.Node(0, new Vector3(0.8f, 0.5f, 0.0f), 0, 1, -1, -1, IsGenerated: true),
+            new RivetMirrorMath.Node(1, new Vector3(0.8f, 0.5f, 0.2f), 0, 1, -1, -1, IsGenerated: true),
+        };
+        var genPlan = RivetMirrorMath.Compute(initial, genNodes, faces);
+        Check(genPlan.Adds.Count == 0 && genPlan.Connects.Count == 0 && genPlan.Deletes.Count == 0 && genPlan.Moves.Count == 0,
+            "generated Auto rivets produce zero mirror edits");
+
+        // Hard safety cap (> MaxMirrorEditsPerOp returns empty plan)
+        var flood = Enumerable.Range(0, RivetMirrorMath.MaxMirrorEditsPerOp + 5)
+            .Select(i => new RivetMirrorMath.Node(i, new Vector3(0.8f, 0.5f, i * 0.05f), 0, 1, -1, -1))
+            .ToArray();
+        var floodPlan = RivetMirrorMath.Compute(initial, flood, faces);
+        Check(floodPlan.Adds.Count == 0 && floodPlan.Deletes.Count == 0 && floodPlan.Moves.Count == 0,
+            "exceeding MaxMirrorEditsPerOp aborts safely with empty plan");
+
+        // RivetAssistMath: ComputeRivetDots
+        var dotsExact = RivetAssistMath.ComputeRivetDots(Vector3.Zero, new Vector3(0.22f, 0, 0), spacing: 0.05f, padding: 0.01f);
+        Check(dotsExact.Count == 5, $"0.22 m with 0.01 padding & 0.05 spacing -> 5 dots, got {dotsExact.Count}");
+        Check(MathF.Abs(dotsExact[0].X - 0.01f) < 1e-4f && MathF.Abs(dotsExact[^1].X - 0.21f) < 1e-4f, "first and last dots sit at padding");
+        var dotsZero = RivetAssistMath.ComputeRivetDots(new Vector3(1, 2, 3), new Vector3(1, 2, 3), 0.05f, 0.01f);
+        Check(dotsZero.Count == 1 && dotsZero[0] == new Vector3(1, 2, 3), "zero-length line returns single start dot");
+        var dotsShort = RivetAssistMath.ComputeRivetDots(Vector3.Zero, new Vector3(0.01f, 0, 0), 0.05f, 0.01f);
+        Check(dotsShort.Count == 1 && MathF.Abs(dotsShort[0].X - 0.005f) < 1e-4f, "usable <= 0 returns single midpoint dot");
+        var dotsCapped = RivetAssistMath.ComputeRivetDots(Vector3.Zero, new Vector3(100f, 0, 0), 0.01f, 0f, maxDots: 32);
+        Check(dotsCapped.Count == 32, $"maxDots cap enforced (32), got {dotsCapped.Count}");
+
+        // RivetAssistMath: SnapLineEnd — angle snap (0°/45°/90°), preserves distance, leaves 22° unsnapped, stays on face plane
+        var roofOrigin = new Vector3(0.2f, 1.0f, 0.2f);
+        var roofNormal = Vector3.UnitY;
+        float dist = 0.5f;
+        float rad3 = 3f * MathF.PI / 180f;
+        var raw3 = roofOrigin + new Vector3(MathF.Cos(rad3) * dist, 0.04f, -MathF.Sin(rad3) * dist); // +40 mm off-plane noise
+        var (snap0, tag0) = RivetAssistMath.SnapLineEnd(roofOrigin, raw3, roofNormal, null, null);
+        Check(tag0 == "0°", $"3° snaps to 0°, got '{tag0}'");
+        Check(MathF.Abs(Vector3.Dot(snap0 - roofOrigin, roofNormal)) < 1e-4f, "0° snap stays on face plane");
+        Check(MathF.Abs(Vector3.Distance(snap0, roofOrigin) - dist) < 1e-3f, "0° snap preserves distance from origin");
+        Check(MathF.Abs(snap0.Z - roofOrigin.Z) < 1e-4f, "0° snap aligns Z to origin");
+
+        float rad42 = 42f * MathF.PI / 180f;
+        var raw42 = roofOrigin + new Vector3(MathF.Cos(rad42) * dist, 0f, -MathF.Sin(rad42) * dist);
+        var (snap45, tag45) = RivetAssistMath.SnapLineEnd(roofOrigin, raw42, roofNormal, null, null);
+        Check(tag45 == "45°", $"42° snaps to 45°, got '{tag45}'");
+        Check(MathF.Abs(Vector3.Distance(snap45, roofOrigin) - dist) < 1e-3f, "45° snap preserves distance");
+
+        float rad88 = 88f * MathF.PI / 180f;
+        var raw88 = roofOrigin + new Vector3(MathF.Cos(rad88) * dist, 0f, -MathF.Sin(rad88) * dist);
+        var (snap90, tag90) = RivetAssistMath.SnapLineEnd(roofOrigin, raw88, roofNormal, null, null);
+        Check(tag90 == "90°", $"88° snaps to 90°, got '{tag90}'");
+        Check(MathF.Abs(snap90.X - roofOrigin.X) < 1e-4f, "90° snap aligns X to origin");
+
+        float rad22 = 22f * MathF.PI / 180f;
+        var raw22 = roofOrigin + new Vector3(MathF.Cos(rad22) * dist, 0f, -MathF.Sin(rad22) * dist);
+        var (snap22, tag22) = RivetAssistMath.SnapLineEnd(roofOrigin, raw22, roofNormal, null, null);
+        Check(tag22 == "", $"22° stays unsnapped, got '{tag22}'");
+        Check(Vector3.Distance(snap22, raw22) < 1e-4f, "unsnapped 22° keeps rawEnd position");
+
+        // RivetAssistMath: Parallel plate-edge inset snap on a slanted border (~30° edge)
+        var slantedEdgeDir = Vector3.Normalize(new Vector3(MathF.Cos(30f * MathF.PI / 180f), 0f, MathF.Sin(30f * MathF.PI / 180f)));
+        var slantedPerp = Vector3.Normalize(Vector3.Cross(roofNormal, slantedEdgeDir));
+        var slantedFace = new[]
+        {
+            new Vector3(0f, 1f, 0f),
+            slantedEdgeDir * 1.0f + new Vector3(0f, 1f, 0f),
+            slantedEdgeDir * 1.0f + slantedPerp * 1.0f + new Vector3(0f, 1f, 0f),
+            slantedPerp * 1.0f + new Vector3(0f, 1f, 0f),
+        };
+        var edgeOrigin = slantedFace[0] + slantedEdgeDir * 0.1f + slantedPerp * 0.05f;
+        // Raw end is 5 mm off the 50 mm inset from the slanted border (within 12 mm alignDist)
+        var edgeRawEnd = slantedFace[0] + slantedEdgeDir * 0.7f + slantedPerp * 0.055f;
+        var (snapEdge, tagEdge) = RivetAssistMath.SnapLineEnd(edgeOrigin, edgeRawEnd, roofNormal, slantedFace, null);
+        Check(tagEdge == "Edge", $"slanted border inset snaps with 'Edge', got '{tagEdge}'");
+        float originInset = Vector3.Dot(edgeOrigin - slantedFace[0], slantedPerp);
+        float snappedInset = Vector3.Dot(snapEdge - slantedFace[0], slantedPerp);
+        Check(MathF.Abs(snappedInset - originInset) < 1e-4f, "Edge snap keeps both ends equidistant from slanted border");
+        Check(MathF.Abs(Vector3.Dot(snapEdge - edgeOrigin, roofNormal)) < 1e-4f, "Edge snap stays on face plane");
+
+        // RivetAssistMath: Priority — Existing rivet endpoint ("Rivet") beats Edge/Align/Angle; Align beats Angle
+        var existingRivets = new[]
+        {
+            new Vector3(0.55f, 1.0f, 0.205f), // within 15 mm of target
+            new Vector3(0.20f, 1.0f, 0.70f),  // shares U/V alignment with (0.65, 1.0, 0.705)
+        };
+        var (snapRivet, tagRivet) = RivetAssistMath.SnapLineEnd(roofOrigin, new Vector3(0.555f, 1.0f, 0.21f), roofNormal, slantedFace, existingRivets);
+        Check(tagRivet == "Rivet" && Vector3.Distance(snapRivet, existingRivets[0]) < 1e-4f, $"existing rivet endpoint takes top priority, got '{tagRivet}'");
+
+        var (snapAlign, tagAlign) = RivetAssistMath.SnapLineEnd(roofOrigin, new Vector3(0.65f, 1.0f, 0.705f), roofNormal, null, existingRivets);
+        Check(tagAlign == "Align" && MathF.Abs(snapAlign.Z - 0.70f) < 1e-4f, $"existing rivet alignment snaps Z to 0.70, got '{tagAlign}'");
+
+        // RivetAssistMath: SnapPoint (moving a single rivet aligns to existing rivet U/V on face plane)
+        var (ptSnap, ptTag) = RivetAssistMath.SnapPoint(new Vector3(0.554f, 1.0f, 0.45f), roofNormal, existingRivets);
+        Check(ptTag == "Align" && MathF.Abs(ptSnap.X - 0.55f) < 1e-4f, $"SnapPoint aligns X to existing rivet, got '{ptTag}'");
+        Check(MathF.Abs(Vector3.Dot(ptSnap - new Vector3(0.554f, 1.0f, 0.45f), roofNormal)) < 1e-4f, "SnapPoint stays on face plane");
+        var (ptNone, ptNoneTag) = RivetAssistMath.SnapPoint(new Vector3(0.95f, 1.0f, 0.95f), roofNormal, existingRivets);
+        Check(ptNoneTag == "" && Vector3.Distance(ptNone, new Vector3(0.95f, 1.0f, 0.95f)) < 1e-4f, "distant SnapPoint stays unsnapped");
+
+        // RivetAssistMath: SnapStartPoint (hover preview & initial click)
+        var (startRivet, startRivetTag) = RivetAssistMath.SnapStartPoint(new Vector3(0.556f, 1.0f, 0.209f), roofNormal, existingRivets);
+        Check(startRivetTag == "Rivet" && Vector3.Distance(startRivet, existingRivets[0]) < 1e-4f, $"SnapStartPoint snaps to existing rivet, got '{startRivetTag}'");
+        var (startAlign, startAlignTag) = RivetAssistMath.SnapStartPoint(new Vector3(0.80f, 1.0f, 0.706f), roofNormal, existingRivets);
+        Check(startAlignTag == "Align" && MathF.Abs(startAlign.Z - 0.70f) < 1e-4f, $"SnapStartPoint aligns to U/V within 12 mm, got '{startAlignTag}'");
+        Check(MathF.Abs(Vector3.Dot(startAlign - new Vector3(0.80f, 1.0f, 0.706f), roofNormal)) < 1e-4f, "SnapStartPoint stays on face plane");
+        var (startFar, startFarTag) = RivetAssistMath.SnapStartPoint(new Vector3(0.95f, 1.0f, 0.95f), roofNormal, existingRivets);
+        Check(startFarTag == "" && Vector3.Distance(startFar, new Vector3(0.95f, 1.0f, 0.95f)) < 1e-4f, "distant SnapStartPoint stays unsnapped");
+
+        // RivetAssistMath: CollectIndicesInBox (normalized drag direction, includes Auto/generated rivets, excludes outside/behind-camera/deleted)
+        var screenRivets = new[]
+        {
+            new RivetAssistMath.ScreenRivet(0, new Vector3(150f, 250f, 5f),  new Vector3(0.8f, 0.5f, 0.0f)), // inside
+            new RivetAssistMath.ScreenRivet(1, new Vector3(180f, 280f, 5f),  new Vector3(0.8f, 0.5f, 0.2f)), // inside
+            new RivetAssistMath.ScreenRivet(2, new Vector3(400f, 250f, 5f),  new Vector3(-0.8f, 0.5f, 0.0f)), // outside box (mirror partner of 0)
+            new RivetAssistMath.ScreenRivet(3, new Vector3(420f, 280f, 5f),  new Vector3(-0.8f, 0.5f, 0.2f)), // outside box (mirror partner of 1)
+            new RivetAssistMath.ScreenRivet(4, new Vector3(160f, 260f, -1f), new Vector3(0.5f, 0.5f, 0.0f)), // behind camera
+            new RivetAssistMath.ScreenRivet(5, new Vector3(160f, 260f, 5f),  new Vector3(0.5f, 0.5f, 0.1f), IsDeleted: true), // deleted
+            new RivetAssistMath.ScreenRivet(6, new Vector3(160f, 260f, 5f),  new Vector3(0.5f, 0.5f, 0.2f), IsGenerated: true), // auto (included in box delete!)
+            new RivetAssistMath.ScreenRivet(7, new Vector3(170f, 270f, 5f),  new Vector3(0.0f, 1.0f, 0.1f)), // inside centreline
+        };
+        // Dragged right-to-left & top-to-bottom: (200, 300) -> (100, 200)
+        var inBox = RivetAssistMath.CollectIndicesInBox(screenRivets, 200f, 300f, 100f, 200f, nearClip: 0.01f);
+        Check(inBox.Count == 4 && inBox.Contains(0) && inBox.Contains(1) && inBox.Contains(6) && inBox.Contains(7),
+            $"CollectIndicesInBox matches [0,1,6,7] including Auto rivets regardless of drag direction, got [{string.Join(",", inBox)}]");
+
+        // RivetAssistMath: ExpandWithMirrorPartners (adds partners 2 & 3, skips centreline 7, returns descending without duplicates)
+        var (allDesc, mirrorOnly) = RivetAssistMath.ExpandWithMirrorPartners(inBox, screenRivets, includeMirror: true);
+        Check(allDesc.SequenceEqual(new[] { 7, 6, 3, 2, 1, 0 }), $"ExpandWithMirrorPartners sorted descending [7,6,3,2,1,0], got [{string.Join(",", allDesc)}]");
+        Check(mirrorOnly.Count == 2 && mirrorOnly.Contains(2) && mirrorOnly.Contains(3), "mirrorOnly contains only added mirror partners [2,3]");
+
+        var (noMirrorDesc, noMirrorOnly) = RivetAssistMath.ExpandWithMirrorPartners(inBox, screenRivets, includeMirror: false);
+        Check(noMirrorDesc.SequenceEqual(new[] { 7, 6, 1, 0 }) && noMirrorOnly.Count == 0, "includeMirror=false keeps only boxed indices sorted descending");
+
         Console.WriteLine($"FEEDBACK_QOL_TESTS_OK {checks}");
     }
 }

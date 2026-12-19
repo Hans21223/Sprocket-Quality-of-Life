@@ -1,6 +1,11 @@
-Quality of Life 1.13.1 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
+Quality of Life 1.13.2 - editor tools for Sprocket 0.2.55.5 to 0.2.57 (stable and experimental)
 https://github.com/Hans21223/Sprocket-Quality-of-Life
 Support / Donate: https://ko-fi.com/kan2409
+
+NEW IN 1.13.2
+- Fixed Mirror rivets runaway duplicate spawning/crashes with Symmetry on, and ensured mirrored rivets apply reliably in one Ctrl+Z undo step.
+- Added Rivet preview & snap: live cyan preview on hover and drag (line, spacing dots, length/count badge, amber mirror preview) and snapping to straight angles (0/45/90 deg), parallel plate edges, and existing rivets. Hold Alt to disable snap freely; toggleable in Mod Options > Building.
+- Added B box-select delete in rivet mode: press B and drag a box to delete rivets (including generated rivets and mirrored partners) in one Ctrl+Z step (Esc or Right-click cancels).
 
 NEW IN 1.13.1
 - Fixed F2/F3 hidden parts flashing solid on face selection/edits and remaining clickable (now auto-deselects on F2,

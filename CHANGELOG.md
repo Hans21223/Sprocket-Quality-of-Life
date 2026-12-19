@@ -1,3 +1,9 @@
+# Quality of Life 1.13.2
+
+- **Mirror rivets fix:** fixed runaway duplicate rivet spawning/crashes when riveting with Symmetry enabled, and ensured mirrored rivets apply reliably onto symmetric plates in a single `Ctrl+Z` undo step.
+- **Rivet preview & snap:** shows a live cyan rivet preview on hover and drag (line, spacing dots, length/count badge, and amber mirrored preview when Symmetry is on) and automatically snaps rivet lines to straight angles (`0°`/`45°`/`90°`), parallel plate edges, and existing rivets (hold `Alt` to disable snap freely; toggleable in **Mod Options > Building**).
+- **Rivet box-select delete (`B`):** press `B` in rivet mode and drag a box to highlight and delete all rivets inside (including generated rivets and mirrored partners) in a single `Ctrl+Z`-undoable step (`Esc` or Right-click cancels).
+
 # Quality of Life 1.13.1
 
 - **Hidden parts (`F2` / `F3`) fix:** stopped hidden parts from flashing solid on face selection or edits and made them truly unclickable (auto-deselects on `F2`, blocks hover/selection candidates, and enforces hidden/ghost state immediately on `ApplyOverlay` and every frame in `LateUpdate`).

@@ -555,7 +555,7 @@ public sealed class DesignEditor : MonoBehaviour
                 foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Mesh tools", MeshTools.LeftEditor),
                              ("Gear speeds", GearSpeeds.LeftEditor), ("Predictive build assist", BuildAssist.LeftEditor), ("Mesh selection", MeshSelection.LeftEditor),
                              ("QoL Workshop", WorkshopLibrary.LeftEditor), ("Tool search", CommandPalette.LeftEditor), ("Part patterns", PartPatterns.LeftEditor),
-                             ("Own paint", PartPaint.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor) })
+                             ("Own paint", PartPaint.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor) })
                     Ui.Guard(feature, leave);
         });
         if (!EditorModal.BlocksInput) Ui.Guard("OBJ menu", ObjTransfer.Update);
@@ -567,6 +567,7 @@ public sealed class DesignEditor : MonoBehaviour
         {
             if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Right-click menu", RightClickMenu.Update);
             if (!PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Slide", SlideAssist.Tick);
+            Ui.Guard("Rivet assist", RivetAssist.Tick);
             Ui.Guard("Mesh tools keys", MeshTools.Keys);
             Ui.Guard("Show only selected", IsolateView.Keys);
             Ui.Guard("Own paint", PartPaint.Tick);
@@ -991,6 +992,8 @@ public sealed class DesignEditor : MonoBehaviour
     public void OnDestroy()
     {
         Ui.Guard("Part visibility", IsolateView.LeftEditor);
+        Ui.Guard("Mirror rivets", MirrorRivets.LeftEditor);
+        Ui.Guard("Rivet assist", RivetAssist.LeftEditor);
         Ui.Guard("UI scale", UiScale.Restore);
         if (ReferenceEquals(Instance, this)) Instance = null;
     }
@@ -1012,6 +1015,7 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Slide", SlideAssist.Draw);
             Ui.Guard("Rotation angle", RotationSnap.DrawAngle);
             Ui.Guard("Turret preview", TurretPreview.Draw);
+            Ui.Guard("Rivet assist", RivetAssist.Draw);
             Ui.Guard("Right-click menu", RightClickMenu.Draw);
         }
         if (Time.unscaledTime > statusUntil || string.IsNullOrEmpty(status)) return;

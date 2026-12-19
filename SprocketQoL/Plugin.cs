@@ -14,7 +14,7 @@ namespace SprocketQoL;
 [BepInDependency(ModApi.Guid, BepInDependency.DependencyFlags.SoftDependency)] // Sprocket Mod API, if installed (ModApi.cs)
 public sealed class Plugin : BasePlugin
 {
-    internal const string Version = "1.13.1";
+    internal const string Version = "1.13.2";
     internal static ManualLogSource ModLog = null!;
     internal static ConfigEntry<bool>? AutoUpdate;
     internal static ConfigEntry<string>? Folded;
@@ -35,6 +35,7 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<int>? BackupsKept;
     internal static ConfigEntry<float>? RotationSnap;
     internal static ConfigEntry<bool>? MirrorMerge, MirrorSplit, MirrorRivets, TurretMirror, RelativeSnap;
+    internal static ConfigEntry<bool>? RivetPreview, RivetSnap;
     internal static ConfigEntry<bool>? BetterMeshPicking, HoverMeasurements;
     internal static ConfigEntry<float>? MeshPickRadius;
     internal static ConfigEntry<float>? MeshSurfaceAllowance;
@@ -83,6 +84,8 @@ public sealed class Plugin : BasePlugin
         MirrorMerge = Config.Bind("Editor", "Mirror merge", true, "When Mirror is on, Merge (M) also merges the matching points on the other side.");
         MirrorSplit = Config.Bind("Editor", "Mirror split", true, "When Mirror is on, Split also cuts the matching edge on the other side.");
         MirrorRivets = Config.Bind("Editor", "Mirror rivets", true, "With Mirror on, adding, moving, or deleting rivets also mirrors the edit on the opposite side.");
+        RivetPreview = Config.Bind("Editor", "Rivet preview", true, "Show a live preview of rivet lines, rivet spacing dots, mirrored lines, and length/count while placing or moving rivets.");
+        RivetSnap = Config.Bind("Editor", "Rivet snap", true, "Snap rivet lines to straight angles (0°/45°/90°), nearby rivets, or parallel plate edges while placing or moving rivets. Hold Alt to temporarily disable snap.");
         TurretMirror = Config.Bind("Editor", "Turret mirror", true, "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.");
         RelativeSnap = Config.Bind("Editor", "Relative snap", false, "Move snapped points in grid steps from their starting position instead of snapping them onto the world grid.");
         BetterMeshPicking = Config.Bind("Selection", "Better point and edge picking", true,
@@ -131,7 +134,7 @@ public sealed class Plugin : BasePlugin
         AddComponent<DriveRecorder>();
         var harmony = new Harmony("local.sprocket.qol");
         var features = new[] { typeof(InspectorSection), typeof(MassMarkers), typeof(TurretDriveRepair), typeof(TurretMotorLifecycle), typeof(ShapeTools), typeof(RestoreSection), typeof(UndoStepLifetime), typeof(HoleQuality), typeof(MeshTools), typeof(MeshSelection), typeof(BuildAssist), typeof(WorkshopLibrary), typeof(MergeFaces), typeof(Hotkeys), typeof(TurretCopy), typeof(GunLength), typeof(GearSpeeds), typeof(PartPaint), typeof(PartPaint.SavedPaintLoad), typeof(ImageAddresses), typeof(DrawingSheet.NoHover), typeof(DrawingSettings), typeof(RotationSnap), typeof(MirrorMerge), typeof(MirrorSplit), typeof(ObjTransfer), typeof(ModOptions), typeof(NativePanels), typeof(RightClickMenu), typeof(PlayReport) };
-        features = features.Concat(new[] { typeof(CommandPalette), typeof(PartPatterns), typeof(CameraPrecision), typeof(MirrorRivets), typeof(IsolateView) }).ToArray();
+        features = features.Concat(new[] { typeof(CommandPalette), typeof(PartPatterns), typeof(CameraPrecision), typeof(MirrorRivets), typeof(RivetAssist), typeof(IsolateView) }).ToArray();
         // One hook at a time: a game method a game update removed turns off that hook only (Mod Options > Compatibility).
         foreach (var feature in features) Hooks.Attach(harmony, feature);
         // The engine panel's class moved assembly in Sprocket 0.2.56: found while the game runs (EngineEditor), not named.

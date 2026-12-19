@@ -88,27 +88,30 @@ internal static class FeedbackQolMath
 /// #7: Pure rivet mirror diffing and face matching for Symmetry mode, tested offline.
 internal static class RivetMirrorMath
 {
-    internal sealed record Node(int Index, Vector3 Pos, int FaceIndex, byte Profile, int Next, int Prev);
+    internal const int MaxMirrorEditsPerOp = 64;
+
+    internal sealed record Node(int Index, Vector3 Pos, int FaceIndex, byte Profile, int Next, int Prev, bool IsGenerated = false);
     internal sealed record AddedNode(int SourceIndex, Vector3 MirroredPos, int MirroredFaceIndex, byte Profile);
     internal sealed record MirrorConnection(int A, int B, bool AIsNew, bool BIsNew);
     internal sealed record MovedNode(int PartnerIndex, Vector3 MirroredPos, int MirroredFaceIndex);
     internal sealed record Plan(List<AddedNode> Adds, List<MirrorConnection> Connects, List<int> Deletes, List<MovedNode> Moves);
 
+    internal static Plan EmptyPlan() => new(new(), new(), new(), new());
+
     internal static Vector3 MirrorX(Vector3 p) => new(-p.X, p.Y, p.Z);
 
-    /// Finds the mirrored face index by matching the mirrored centroid of `sourceFaceIndex` (or closest face to `mirroredPos`).
-    internal static int FindMirrorFace(int sourceFaceIndex, Vector3 mirroredPos, IReadOnlyList<Vector3> faceCentroids)
+    /// Finds the mirrored face index by matching the mirrored centroid of `sourceFaceIndex` within `faceTol` (10 mm).
+    /// Returns -1 when no symmetric face exists (prevents clamping onto an unrelated face).
+    internal static int FindMirrorFace(int sourceFaceIndex, Vector3 mirroredPos, IReadOnlyList<Vector3> faceCentroids, float faceTol = 0.01f)
     {
-        if (faceCentroids.Count == 0) return sourceFaceIndex;
-        Vector3 target = sourceFaceIndex >= 0 && sourceFaceIndex < faceCentroids.Count
-            ? MirrorX(faceCentroids[sourceFaceIndex])
-            : mirroredPos;
-        int best = sourceFaceIndex >= 0 && sourceFaceIndex < faceCentroids.Count ? sourceFaceIndex : 0;
-        float bestDist = float.MaxValue;
+        if (faceCentroids.Count == 0 || sourceFaceIndex < 0 || sourceFaceIndex >= faceCentroids.Count) return -1;
+        Vector3 target = MirrorX(faceCentroids[sourceFaceIndex]);
+        int best = -1;
+        float bestDistSq = faceTol * faceTol;
         for (int i = 0; i < faceCentroids.Count; i++)
         {
             float d = Vector3.DistanceSquared(faceCentroids[i], target);
-            if (d < bestDist) { bestDist = d; best = i; }
+            if (d <= bestDistSq) { bestDistSq = d; best = i; }
         }
         return best;
     }
@@ -118,13 +121,18 @@ internal static class RivetMirrorMath
         IReadOnlyList<Node> final,
         IReadOnlyList<Vector3> faceCentroids,
         float posTol = 0.002f,
-        float centerTol = 0.002f)
+        float centerTol = 0.002f,
+        float faceTol = 0.01f)
     {
         float posTolSq = posTol * posTol;
         var adds = new List<AddedNode>();
         var connects = new List<MirrorConnection>();
         var deletes = new List<int>();
         var moves = new List<MovedNode>();
+
+        // Never mirror auto-generated rivets.
+        var initManual = initial.Where(n => !n.IsGenerated).ToList();
+        var finalManual = final.Where(n => !n.IsGenerated).ToList();
 
         int FindNear(IReadOnlyList<Node> list, Vector3 pos, int excludeIndex = -1)
         {
@@ -141,13 +149,13 @@ internal static class RivetMirrorMath
 
         // Map source node index -> (mirrored index or add-slot index, isNew)
         var mirrorOf = new Dictionary<int, (int Id, bool IsNew)>();
-        var initialByIndex = initial.ToDictionary(n => n.Index);
-        var finalByIndex = final.ToDictionary(n => n.Index);
+        var initialByIndex = initManual.ToDictionary(n => n.Index);
+        var finalByIndex = finalManual.ToDictionary(n => n.Index);
 
         // 1. Detect Moves FIRST so moved nodes are excluded from Adds and Deletes (preserving partner connections).
         var movedSources = new HashSet<int>();
         var movedPartners = new HashSet<int>();
-        foreach (var n in final)
+        foreach (var n in finalManual)
         {
             if (!initialByIndex.TryGetValue(n.Index, out var old)) continue;
             if (Vector3.DistanceSquared(old.Pos, n.Pos) <= 0.0005f * 0.0005f) continue;
@@ -155,28 +163,39 @@ internal static class RivetMirrorMath
             if (MathF.Abs(old.Pos.X) <= centerTol && MathF.Abs(n.Pos.X) <= centerTol) continue;
             var mp = MirrorX(n.Pos);
             // Already mirrored (e.g. Redo or symmetric edit): skip queuing a duplicate move.
-            int alreadyAtMirror = FindNear(final, mp, excludeIndex: n.Index);
+            int alreadyAtMirror = FindNear(finalManual, mp, excludeIndex: n.Index);
             if (alreadyAtMirror >= 0) { movedPartners.Add(alreadyAtMirror); continue; }
-            int partner = FindNear(final, MirrorX(old.Pos), excludeIndex: n.Index);
+            int partner = FindNear(finalManual, MirrorX(old.Pos), excludeIndex: n.Index);
             if (partner < 0 || !movedPartners.Add(partner)) continue;
-            int mirrorFace = FindMirrorFace(n.FaceIndex, mp, faceCentroids);
+            int mirrorFace = FindMirrorFace(n.FaceIndex, mp, faceCentroids, faceTol);
+            if (mirrorFace < 0) continue;
             moves.Add(new MovedNode(partner, mp, mirrorFace));
         }
 
         // 2. Added nodes (present in final, no initial node at that position, and not a moved node)
-        foreach (var n in final)
+        foreach (var n in finalManual)
         {
             if (movedSources.Contains(n.Index) || movedPartners.Contains(n.Index)) continue;
-            if (FindNear(initial, n.Pos) >= 0) continue;
+            if (FindNear(initManual, n.Pos) >= 0) continue;
             if (MathF.Abs(n.Pos.X) <= centerTol) continue;
             var mp = MirrorX(n.Pos);
-            int existingMirror = FindNear(final, mp, excludeIndex: n.Index);
+            int existingMirror = FindNear(finalManual, mp, excludeIndex: n.Index);
             if (existingMirror >= 0)
             {
                 mirrorOf[n.Index] = (existingMirror, false);
                 continue;
             }
-            int mirrorFace = FindMirrorFace(n.FaceIndex, mp, faceCentroids);
+            // Deduplicate against already-queued adds so two close points can never spawn duplicate rivets.
+            int queuedIdx = -1;
+            for (int i = 0; i < adds.Count; i++)
+                if (Vector3.DistanceSquared(adds[i].MirroredPos, mp) <= posTolSq) { queuedIdx = i; break; }
+            if (queuedIdx >= 0)
+            {
+                mirrorOf[n.Index] = (queuedIdx, true);
+                continue;
+            }
+            int mirrorFace = FindMirrorFace(n.FaceIndex, mp, faceCentroids, faceTol);
+            if (mirrorFace < 0) continue;
             int addSlot = adds.Count;
             adds.Add(new AddedNode(n.Index, mp, mirrorFace, n.Profile));
             mirrorOf[n.Index] = (addSlot, true);
@@ -195,7 +214,7 @@ internal static class RivetMirrorMath
                 else if (MathF.Abs(nb.Pos.X) <= centerTol) target = (neighbor, false);
                 else
                 {
-                    int ex = FindNear(final, MirrorX(nb.Pos), excludeIndex: neighbor);
+                    int ex = FindNear(finalManual, MirrorX(nb.Pos), excludeIndex: neighbor);
                     if (ex < 0) continue;
                     target = (ex, false);
                 }
@@ -210,15 +229,19 @@ internal static class RivetMirrorMath
 
         // 4. Deleted nodes (present in initial, absent in final, and not a moved node)
         var deletedSet = new HashSet<int>();
-        foreach (var n in initial)
+        foreach (var n in initManual)
         {
             if (movedSources.Contains(n.Index) || movedPartners.Contains(n.Index)) continue;
-            if (FindNear(final, n.Pos) >= 0) continue;
+            if (FindNear(finalManual, n.Pos) >= 0) continue;
             if (MathF.Abs(n.Pos.X) <= centerTol) continue;
-            int partner = FindNear(final, MirrorX(n.Pos));
+            int partner = FindNear(finalManual, MirrorX(n.Pos));
             if (partner >= 0 && !movedPartners.Contains(partner) && deletedSet.Add(partner))
                 deletes.Add(partner);
         }
+
+        // Hard safety cap: abort cleanly rather than ever flooding a mesh with runaway edits.
+        if (adds.Count + deletes.Count + moves.Count > MaxMirrorEditsPerOp)
+            return EmptyPlan();
 
         return new Plan(adds, connects, deletes, moves);
     }

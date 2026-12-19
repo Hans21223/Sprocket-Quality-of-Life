@@ -171,7 +171,9 @@ internal static class ModOptions
         ui.Header("Snapping");
         Toggle(ui, Plugin.RelativeSnap, "Relative snap", "Move snapped points in grid steps from their starting position instead of snapping them onto the world grid.");
         Slider(ui, Plugin.RotationSnap, "Rotation snap (°)", 0, 45, 0.5f);
-        ui.InfoField("Set Rotation snap to 0 for Sprocket's default step.", 1);
+        Toggle(ui, Plugin.RivetPreview, "Rivet preview", "Preview rivet lines, dots, length, count, and mirrored lines while placing or moving rivets.");
+        Toggle(ui, Plugin.RivetSnap, "Rivet snap", "Snap rivet lines to straight angles, nearby rivets, or parallel plate edges. Hold Alt while placing or moving rivets to disable snap.");
+        ui.InfoField("Set Rotation snap to 0 for Sprocket's default step. Hold Alt while placing rivets to bypass rivet snap.", 2);
 
         ui.Header("Mirror");
         Toggle(ui, Plugin.MirrorMerge, "Mirror merge", "When Mirror is on, Merge (M) also merges the matching points on the other side.");
