@@ -258,6 +258,44 @@ static class FeedbackQolTests
         var (noMirrorDesc, noMirrorOnly) = RivetAssistMath.ExpandWithMirrorPartners(inBox, screenRivets, includeMirror: false);
         Check(noMirrorDesc.SequenceEqual(new[] { 7, 6, 1, 0 }) && noMirrorOnly.Count == 0, "includeMirror=false keeps only boxed indices sorted descending");
 
+        // ToolPopupMath: LegacyToolMode master override
+        Check(ToolPopupMath.UseInteractiveDrag(legacyMode: false, interactiveDragEnabled: true), "drag active when legacy off and drag on");
+        Check(!ToolPopupMath.UseInteractiveDrag(legacyMode: true, interactiveDragEnabled: true), "LegacyToolMode disables interactive drag");
+        Check(!ToolPopupMath.UseInteractiveDrag(legacyMode: false, interactiveDragEnabled: false), "drag toggle disables drag");
+        Check(ToolPopupMath.UseAdjustPopup(legacyMode: false, adjustPopupsEnabled: true), "popup active when legacy off and popup on");
+        Check(!ToolPopupMath.UseAdjustPopup(legacyMode: true, adjustPopupsEnabled: true), "LegacyToolMode disables adjust popups");
+
+        // ToolPopupMath: DragDelta (normal, Shift 0.2x fine, clamping)
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, 100f, 0.5f, fine: false, 1f, 500f) - 80f) < 1e-4f, "100 px * 0.5 mm/px = +50 mm -> 80 mm");
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, 100f, 0.5f, fine: true, 1f, 500f) - 40f) < 1e-4f, "Shift fine mode scales by 0.2x -> +10 mm -> 40 mm");
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, 5000f, 0.5f, fine: false, 1f, 500f) - 500f) < 1e-4f, "DragDelta clamps at max 500");
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, -5000f, 0.5f, fine: false, 1f, 500f) - 1f) < 1e-4f, "DragDelta clamps at min 1");
+
+        // ToolPopupMath: StepInt & StepFloat
+        Check(ToolPopupMath.StepInt(4, 1, 2, 16) == 5 && ToolPopupMath.StepInt(16, 1, 2, 16) == 16 && ToolPopupMath.StepInt(2, -1, 2, 16) == 2, "StepInt clamps 2..16");
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 1f, 10f, shift: false, 1, 1f, 500f) - 31f) < 1e-4f, "StepFloat normal step +1");
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 1f, 10f, shift: true, -1, 1f, 500f) - 20f) < 1e-4f, "StepFloat shift step -10");
+
+        // ToolPopupMath: ParseTyped
+        Check(ToolPopupMath.ParseTyped("42.5", 1f, 500f, out float tv1) && MathF.Abs(tv1 - 42.5f) < 1e-4f, "ParseTyped parses 42.5");
+        Check(ToolPopupMath.ParseTyped("-25", -500f, 500f, out float tv2) && MathF.Abs(tv2 - -25f) < 1e-4f, "ParseTyped parses negative -25");
+        Check(ToolPopupMath.ParseTyped("999", 1f, 500f, out float tv3) && MathF.Abs(tv3 - 500f) < 1e-4f, "ParseTyped clamps out-of-range high");
+        Check(!ToolPopupMath.ParseTyped("", 1f, 500f, out _) && !ToolPopupMath.ParseTyped("-", -500f, 500f, out _)
+            && !ToolPopupMath.ParseTyped(".", 1f, 500f, out _) && !ToolPopupMath.ParseTyped("-.", -500f, 500f, out _), "ParseTyped rejects incomplete buffers");
+
+        // ToolPopupMath: DragState transitions
+        var ds = new ToolPopupMath.DragState();
+        ds.Start(30f, 4);
+        Check(ds.Phase == ToolPopupMath.DragPhase.Dragging && ds.Primary == 30f && ds.Secondary == 4, "DragState starts in Dragging");
+        ds.UpdatePreview(false, "faces fold");
+        Check(!ds.TryConfirm() && ds.Phase == ToolPopupMath.DragPhase.Dragging && ds.Error == "faces fold", "invalid preview blocks TryConfirm");
+        ds.UpdatePreview(true);
+        Check(ds.TryConfirm() && ds.Phase == ToolPopupMath.DragPhase.Confirmed, "valid preview allows TryConfirm");
+        ds.Start(30f, 4);
+        ds.Typed = "12";
+        ds.Cancel();
+        Check(ds.Phase == ToolPopupMath.DragPhase.Cancelled && ds.Typed == "", "Cancel transitions to Cancelled and clears Typed");
+
         Console.WriteLine($"FEEDBACK_QOL_TESTS_OK {checks}");
     }
 }

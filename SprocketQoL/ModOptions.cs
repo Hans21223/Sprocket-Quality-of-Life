@@ -157,6 +157,7 @@ internal static class ModOptions
     {
         ui.Header("Visibility & lighting");
         Slider(ui, Plugin.HiddenPartOpacity, "Hide opacity (%)", 0, 100, 5, IsolateView.RefreshOpacity);
+        Toggle(ui, Plugin.HidePartHighlight, "Hide highlight", "Hide the yellow outline and diagonal stripe overlay on selected or hovered parts.", PartHighlightToggle.ApplyNow);
         Slider(ui, Plugin.FlashlightPercent, "Flashlight (%)", 5, 300, 5);
         Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1);
         Toggle(ui, Plugin.StopNaNs, "Black box fix", "Fix black boxes caused by smoke and fire on some GPUs (enables Stop NaNs on cameras; slight GPU cost).");
@@ -180,6 +181,14 @@ internal static class ModOptions
         Toggle(ui, Plugin.MirrorSplit, "Mirror split", "When Mirror is on, Split also cuts the matching edge on the other side.");
         Toggle(ui, Plugin.MirrorRivets, "Mirror rivets", "With Mirror on, rivet edits also apply to the opposite side.");
         Toggle(ui, Plugin.TurretMirror, "Turret mirror", "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.");
+
+        ui.Header("Tools");
+        Toggle(ui, Plugin.LegacyToolMode, "Legacy mode", "Use instant one-click mesh tools without live drag editing or floating adjust popups.", () =>
+        {
+            if (Plugin.LegacyToolMode?.Value == true) ToolDragAssist.CancelAll();
+        });
+        Toggle(ui, Plugin.InteractiveToolDrag, "Drag editing", "Preview and adjust Bevel, Smooth Edge, Fillet, Inset, Extrude, and Loop Cut by dragging the mouse before applying.");
+        Toggle(ui, Plugin.ToolAdjustPopups, "Adjust popups", "Show a floating adjust popup after applying mesh tools so you can fine-tune parameters cleanly.");
 
         if (!SlideAssist.Available) return;
         ui.Header("Slide");
@@ -342,10 +351,10 @@ internal static class ModOptions
         ui.TabGroup(pick, Math.Max(0, Array.IndexOf(choices, entry.Value)), choices);
     }
 
-    static void Toggle(IGUIElementDrawer ui, ConfigEntry<bool>? entry, string label, string tooltip)
+    static void Toggle(IGUIElementDrawer ui, ConfigEntry<bool>? entry, string label, string tooltip, Action? onChange = null)
     {
         if (entry == null) return;
-        var change = Ui.BoolCallback(v => entry.Value = v);
+        var change = Ui.BoolCallback(v => { entry.Value = v; onChange?.Invoke(); });
         keepBools.Add(change);
         ui.ToggleField(label, entry.Value, change, tooltip);
     }

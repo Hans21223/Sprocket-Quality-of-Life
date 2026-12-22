@@ -313,8 +313,11 @@ internal static class SlideAssist
     const float BoxWidth = 260, Row = 24, Head = 24, Pad = 6;
     static readonly string[] rows = { "Amount", "Even", "Flip", "Clamp" };
 
+    internal static void DismissPopup() => last = null;
+
     static void Remember(MeshGeometryEditOp op)
     {
+        ToolDragAssist.DismissPopup();
         if (Get(op, "edgeSlideOp") is not { } slide || Hotkeys.Current is not { } e || Mesh() is not { } mesh) return;
         var verts = Items(Get(slide, "slideVerts"));
         if (verts.Count == 0) return;

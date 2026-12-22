@@ -68,8 +68,8 @@ public static class ObjTransfer
         var ui = Ui.Drawer(layout);
         if (ui == null) return;
         Ui.Section(layout, "OBJ export / import");
-        ui.InfoField($"Export selected tank parts or import an OBJ model. {Keybinds.Shown("obj")} opens the menu.", 2);
-        var tip = new Tip("OBJ export and import", "Choose export categories and individual parts. Import an editable plate structure into your chosen faction's library. Exported parts retain their relative positions, rotations and size.");
+        ui.InfoField($"Export your player-built plate structures or import an OBJ model. {Keybinds.Shown("obj")} opens the menu.", 2);
+        var tip = new Tip("OBJ export and import", "Export player-built plate structures (hull, turrets, add-on structures) or import an editable plate structure into your chosen faction's library. Base-game prebuilt models and textures are excluded.");
         ui.Button($"OBJ export / import ({Keybinds.Shown("obj")})", Ui.Callback(() => queued = Open), tip);
     });
 
@@ -218,16 +218,9 @@ public static class ObjTransfer
 
     static string Title(ObjExportCategory category) => category switch
     {
-        ObjExportCategory.Exterior => "Exterior parts",
-        ObjExportCategory.Engine => "Engines",
-        ObjExportCategory.Powertrain => "Powertrain",
-        ObjExportCategory.Transmission => "Transmissions",
-        ObjExportCategory.Ammunition => "Ammunition",
-        ObjExportCategory.InternalFuel => "Internal fuel tanks",
-        ObjExportCategory.Crew => "Crew",
-        ObjExportCategory.Sights => "Gunner sights",
-        ObjExportCategory.TurretMotors => "Turret traverse motors",
-        ObjExportCategory.LayingDrives => "Gun laying drives",
+        ObjExportCategory.Hull => "Main hull",
+        ObjExportCategory.Turrets => "Turrets",
+        ObjExportCategory.Addons => "Add-on structures",
         _ => category.ToString(),
     };
 
@@ -268,7 +261,7 @@ public static class ObjTransfer
             categoryLabels[category] = button.GetComponentInChildren<TextMeshProUGUI>();
             y += 36;
         }
-        Label(panel.transform, "Defaults leave out internal equipment (engine, crew, ammunition and the like). External fuel tanks stay in.", 22, 542, 278, 68, 15);
+        Label(panel.transform, "Only player-built plate structures can be exported. Base-game prebuilt models, decals and textures are excluded.", 22, 542, 278, 68, 15);
         Click(panel.transform, "Defaults", 22, 616, 88, 32, () => { Defaults(); rebuildRows = true; });
         Click(panel.transform, "All", 117, 616, 88, 32, () => { selected.Clear(); foreach (var p in parts) selected.Add(p.Id); rebuildRows = true; });
         Click(panel.transform, "None", 212, 616, 88, 32, () => { selected.Clear(); rebuildRows = true; });

@@ -7,8 +7,9 @@ namespace SprocketQoL;
 
 public static partial class MeshTools
 {
-    static int loopCuts = 1;
-    static float loopOffset = 50, slideAmount = 25, exactLengthMm = 100;
+    internal static int loopCuts = 1;
+    internal static float loopOffset = 50;
+    static float slideAmount = 25, exactLengthMm = 100;
     static bool slideOpposite, slideMillimetres, selectionMeasures = true;
     static bool proportionalConnected = true, proportionalTopology;
     static PrecisionGeometry.FalloffShape proportionalFalloff;

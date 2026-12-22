@@ -536,12 +536,13 @@ public static partial class MeshTools
 
     static MeshPlans.FlattenMode flattenMode;
     static readonly string[] FlattenNames = { "Mode: best-fit plane", "Mode: level (same height)", "Mode: sideways (same X)", "Mode: lengthways (same Z)" };
-    static float insetMm = 50, bevelMm = 30, flatAngle = 5, radiusMm = 500;
-    static float smoothMm = 30, filletRadiusMm = 30;
-    static int smoothSegments = 4, filletSegments = 4, splitSections = 2;
-    static bool filletAutoControls = true;
-    static float filletControlMm = 1;
-    static bool splitOtherDirection;
+    internal static float insetMm = 50, bevelMm = 30;
+    static float flatAngle = 5, radiusMm = 500;
+    internal static float smoothMm = 30, filletRadiusMm = 30;
+    internal static int smoothSegments = 4, filletSegments = 4, splitSections = 2;
+    internal static bool filletAutoControls = true;
+    internal static float filletControlMm = 1;
+    internal static bool splitOtherDirection;
     static IntPtr lastSplitMesh;
     static List<Num[]> lastSplitFaces = new();
     static bool proportional, halfGrid;
@@ -577,47 +578,77 @@ public static partial class MeshTools
     static void LoopCut(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Loop cut: switch to Edges and select an edge"); return; }
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Loop cut: select an edge first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.LoopCut);
+            return;
+        }
         bool mirror = e.meshEditor.Symmetry;
-        // One cut, as in Blender: the new loop is selected and the game's edge slide starts on it (Sprocket 0.2.57 and later).
-        bool slide = !dryRun && loopCuts == 1 && (Plugin.SlideAfterCut?.Value ?? true) && SlideAssist.Available, cut = false;
+        // One cut, as in Blender: the new loop is selected and the game's edge slide starts on it (Sprocket 0.2.57 and later)
+        // when Interactive tool drag is off (or Legacy mode is on) so drag-adjusted offsets aren't overwritten.
+        bool slide = !dryRun && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting
+            && loopCuts == 1 && (Plugin.SlideAfterCut?.Value ?? true) && SlideAssist.Available, cut = false, ok = false;
         Run(e, "Loop cut", mesh =>
         {
             var v = new View(mesh);
             if (v.SelectedEdges.Count == 0) return (false, "select an edge first");
             var before = slide ? SlideAssist.Points(mesh) : null;
             var done = Apply(mesh, v, PrecisionGeometry.LoopCuts(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), loopCuts, loopOffset / 100), "loop cut");
-            if (done.Item1 && before != null) cut = SlideAssist.SelectNewLoop(mesh, before, mirror);
+            ok = done.Item1;
+            if (ok && before != null) cut = SlideAssist.SelectNewLoop(mesh, before, mirror);
             return done;
         });
         if (cut) SlideAssist.SlideSoon(e);
+        else if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.LoopCut);
     }
 
     static void Inset(PlateStructureEditor e)
     {
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedFaces.Count == 0)
+            { e.operations.NotifyError("Inset: select faces first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Inset);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float width = insetMm / 1000;
         Run(e, "Inset", mesh =>
         {
             var v = new View(mesh);
-            return Apply(mesh, v, MeshPlans.Inset(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), width), "inset");
+            var res = Apply(mesh, v, MeshPlans.Inset(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), width), "inset");
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Inset);
     }
 
-    static float extrudeMm = 100;
+    internal static float extrudeMm = 100;
 
     /// Extrude along normal (a Discord request: Blender's E on faces): the selected faces move out by a set distance
     /// along their own normal, with side faces to where they were. The moved faces stay selected, ready to move on.
     internal static void Extrude(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Face) { e.operations.NotifyError("Extrude along normal: switch to Faces and select faces"); return; }
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedFaces.Count == 0)
+            { e.operations.NotifyError("Extrude along normal: select faces first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Extrude);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float distance = extrudeMm / 1000;
         Run(e, "Extrude along normal", mesh =>
         {
             var v = new View(mesh);
             var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
             var normals = scope.ToDictionary(f => f, f => Unit(HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList())));
-            return Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, scope, distance), "extrude",
+            var res = Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, scope, distance), "extrude",
                 afterApply: made =>
                 {
                     // Only the moved faces stay selected (not the side walls or the points they left).
@@ -625,7 +656,11 @@ public static partial class MeshTools
                     foreach (var (face, source) in made)
                         if (Num.Dot(Unit(HoleRing.Normal(HoleQuality.Corners(face).ToList())), normals[source]) > 0.5f) Select(face, true);
                 });
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Extrude);
     }
 
     static Num Unit(Num n) => n.LengthSquared() > 0 ? Num.Normalize(n) : Num.Zero;
@@ -644,33 +679,62 @@ public static partial class MeshTools
     static void Bevel(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Bevel: switch to Edges and select edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Bevel: select edges first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Bevel);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float width = bevelMm / 1000;
         Run(e, "Bevel", mesh =>
         {
             var v = new View(mesh);
             if (v.SelectedEdges.Count == 0) return (false, "select edges first");
-            return Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), width), "bevel", preserveBevelEdges: true);
+            var res = Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), width), "bevel", preserveBevelEdges: true);
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Bevel);
     }
 
     internal static void SmoothEdge(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Smooth Edge: switch to Edges and select edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Smooth Edge: select edges first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.SmoothEdge);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float width = smoothMm / 1000; int segments = smoothSegments;
         Run(e, "Smooth Edge", mesh =>
         {
             var v = new View(mesh);
-            var edges = WithTwins(v, v.SelectedEdges, mirror).Select(e => FaceMerge.Key(e.Item1,e.Item2)).ToHashSet();
-            return Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, edges, width, segments), "smooth edge", preserveBevelEdges: true, roundedEdges: edges);
+            var edges = WithTwins(v, v.SelectedEdges, mirror).Select(ed => FaceMerge.Key(ed.Item1, ed.Item2)).ToHashSet();
+            var res = Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, edges, width, segments), "smooth edge", preserveBevelEdges: true, roundedEdges: edges);
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.SmoothEdge);
     }
 
     internal static void Fillet(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Fillet: switch to Edges and select edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Fillet: select edges first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Fillet);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float radius = filletRadiusMm / 1000; int segments = filletSegments;
         bool controls = filletAutoControls;
         float controlSpacing = controls ? filletControlMm / 1000 : 0;
@@ -678,27 +742,35 @@ public static partial class MeshTools
         {
             var v = new View(mesh);
             var edges = WithTwins(v, v.SelectedEdges, mirror).Select(edge => FaceMerge.Key(edge.Item1, edge.Item2)).ToHashSet();
-            return Apply(mesh, v, EdgeFillet.Round(v.Pos, v.Corners, edges, radius, segments, controlSpacing), controls ? "fillet with control edges" : "fillet", preserveBevelEdges: true, roundedEdges: edges);
+            var res = Apply(mesh, v, EdgeFillet.Round(v.Pos, v.Corners, edges, radius, segments, controlSpacing), controls ? "fillet with control edges" : "fillet", preserveBevelEdges: true, roundedEdges: edges);
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Fillet);
     }
 
     internal static void SplitEdges(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Face) { e.operations.NotifyError("Split Face: switch to Faces and select the face to split"); return; }
-        bool mirror = e.meshEditor.Symmetry; int sections = splitSections, side = splitOtherDirection ? 1 : 0;
+        bool mirror = e.meshEditor.Symmetry, ok = false; int sections = splitSections, side = splitOtherDirection ? 1 : 0;
         Run(e, "Split Face", mesh =>
         {
             var v = new View(mesh);
             var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
             if (scope.Count == 0) return (false, "select a face first");
-            var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side+1)%v.Corners[f].Length])).ToList();
-            return Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, sections, scope), "split face", preserveBevelEdges: true,
+            var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side + 1) % v.Corners[f].Length])).ToList();
+            var res = Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, sections, scope), "split face", preserveBevelEdges: true,
                 afterApply: made =>
                 {
                     lastSplitMesh = mesh.Pointer;
                     lastSplitFaces = made.Where(m => scope.Contains(m.Source)).Select(m => HoleQuality.Corners(m.Face)).ToList();
                 });
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.SplitFace);
     }
 
     internal static void SelectBetweenSplits(PlateStructureEditor e) => Ui.Guard("Select between splits", () =>
@@ -744,8 +816,8 @@ public static partial class MeshTools
         });
     }
 
-    static int bridgeCuts = 4;
-    static float bridgeSmooth = 100; // percent: 0 straight across, 100 about round
+    internal static int bridgeCuts = 4;
+    internal static float bridgeSmooth = 100; // percent: 0 straight across, 100 about round
     static float mirrorMm = 5;
     static MeshPlans.MirrorKeep mirrorKeep;
     static readonly string[] KeepNames = { "Keep: meet halfway", "Keep: right side", "Keep: left side" };
@@ -756,7 +828,7 @@ public static partial class MeshTools
     internal static void Bridge(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Bridge: switch to Edges and select two chains of edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         int cuts = bridgeCuts;
         float smooth = bridgeSmooth / 100;
         Run(e, "Bridge", mesh =>
@@ -765,8 +837,115 @@ public static partial class MeshTools
             if (v.SelectedEdges.Count == 0) return (false, "select two chains of edges first (the open edges of two plates)");
             var twins = mirror ? MeshPlans.Twins(v.Pos, Enumerable.Range(0, v.Pos.Count), Tolerance) : null;
             // The strip's open sides are new open edges on purpose, so gaps aren't checked; faces laid over each other are.
-            return Apply(mesh, v, MeshPlans.Bridge(v.Pos, v.Corners, v.SelectedEdges, cuts, smooth, twins), $"bridge ({cuts} cuts, {smooth:P0} smooth)", gaps: false);
+            var res = Apply(mesh, v, MeshPlans.Bridge(v.Pos, v.Corners, v.SelectedEdges, cuts, smooth, twins), $"bridge ({cuts} cuts, {smooth:P0} smooth)", gaps: false);
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Bridge);
+    }
+
+    /// Runs `tool` directly on a cloned `EditMesh` for non-mutating live drag preview.
+    internal static (bool Done, string Message) ApplyToolToMesh(ToolId tool, EditMesh mesh, bool mirror)
+    {
+        var v = new View(mesh);
+        switch (tool)
+        {
+            case ToolId.Bevel:
+                if (v.SelectedEdges.Count == 0) return (false, "select edges first");
+                return Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), bevelMm / 1000f), "bevel", preserveBevelEdges: true);
+            case ToolId.SmoothEdge:
+            {
+                var edges = WithTwins(v, v.SelectedEdges, mirror).Select(ed => FaceMerge.Key(ed.Item1, ed.Item2)).ToHashSet();
+                return Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, edges, smoothMm / 1000f, smoothSegments), "smooth edge", preserveBevelEdges: true, roundedEdges: edges);
+            }
+            case ToolId.Fillet:
+            {
+                var edges = WithTwins(v, v.SelectedEdges, mirror).Select(ed => FaceMerge.Key(ed.Item1, ed.Item2)).ToHashSet();
+                float ctrl = filletAutoControls ? filletControlMm / 1000f : 0f;
+                return Apply(mesh, v, EdgeFillet.Round(v.Pos, v.Corners, edges, filletRadiusMm / 1000f, filletSegments, ctrl), "fillet", preserveBevelEdges: true, roundedEdges: edges);
+            }
+            case ToolId.Inset:
+                return Apply(mesh, v, MeshPlans.Inset(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), insetMm / 1000f), "inset");
+            case ToolId.Extrude:
+                return Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), extrudeMm / 1000f), "extrude");
+            case ToolId.LoopCut:
+                if (v.SelectedEdges.Count == 0) return (false, "select an edge first");
+                return Apply(mesh, v, PrecisionGeometry.LoopCuts(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), loopCuts, loopOffset / 100f), "loop cut");
+            case ToolId.SplitFace:
+            {
+                var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
+                if (scope.Count == 0) return (false, "select a face first");
+                int side = splitOtherDirection ? 1 : 0;
+                var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side + 1) % v.Corners[f].Length])).ToList();
+                return Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, splitSections, scope), "split face", preserveBevelEdges: true);
+            }
+            case ToolId.Bridge:
+            {
+                if (v.SelectedEdges.Count == 0) return (false, "select two chains of edges first");
+                var twins = mirror ? MeshPlans.Twins(v.Pos, Enumerable.Range(0, v.Pos.Count), Tolerance) : null;
+                return Apply(mesh, v, MeshPlans.Bridge(v.Pos, v.Corners, v.SelectedEdges, bridgeCuts, bridgeSmooth / 100f, twins), "bridge", gaps: false);
+            }
+            default:
+                return (false, "unsupported tool");
+        }
+    }
+
+    /// Commits `tool` once through `MeshTools.Run` (used by `ToolDragAssist` on drag confirm and popup adjust).
+    internal static bool ExecuteToolNow(PlateStructureEditor e, ToolId tool)
+    {
+        bool ok = false;
+        string name = tool switch
+        {
+            ToolId.Bevel => "Bevel",
+            ToolId.SmoothEdge => "Smooth Edge",
+            ToolId.Fillet => "Fillet",
+            ToolId.Inset => "Inset",
+            ToolId.Extrude => "Extrude along normal",
+            ToolId.LoopCut => "Loop cut",
+            ToolId.SplitFace => "Split Face",
+            ToolId.Bridge => "Bridge",
+            _ => "Tool",
+        };
+        bool mirror = e.meshEditor.Symmetry;
+        Run(e, name, mesh =>
+        {
+            if (tool == ToolId.Extrude)
+            {
+                var v = new View(mesh);
+                var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
+                var normals = scope.ToDictionary(f => f, f => Unit(HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList())));
+                var res = Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, scope, extrudeMm / 1000f), "extrude",
+                    afterApply: made =>
+                    {
+                        foreach (var (face, _) in made) Select(face, false);
+                        foreach (var (face, source) in made)
+                            if (Num.Dot(Unit(HoleRing.Normal(HoleQuality.Corners(face).ToList())), normals[source]) > 0.5f) Select(face, true);
+                    });
+                ok = res.Item1;
+                return res;
+            }
+            if (tool == ToolId.SplitFace)
+            {
+                var v = new View(mesh);
+                var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
+                if (scope.Count == 0) return (false, "select a face first");
+                int side = splitOtherDirection ? 1 : 0;
+                var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side + 1) % v.Corners[f].Length])).ToList();
+                var res = Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, splitSections, scope), "split face", preserveBevelEdges: true,
+                    afterApply: made =>
+                    {
+                        lastSplitMesh = mesh.Pointer;
+                        lastSplitFaces = made.Where(m => scope.Contains(m.Source)).Select(m => HoleQuality.Corners(m.Face)).ToList();
+                    });
+                ok = res.Item1;
+                return res;
+            }
+            var result = ApplyToolToMesh(tool, mesh, mirror);
+            ok = result.Done;
+            return result;
+        });
+        return ok;
     }
 
     /// Circle (LoopTools' Circle): the selected points spread evenly round a true circle.

@@ -15,9 +15,12 @@ namespace SprocketQoL;
 [HarmonyPatch]
 public static class PartPaint
 {
-    const int First = (int)VehicleMaterialSlot.User1, Last = (int)VehicleMaterialSlot.User9;
+    internal const int First = (int)VehicleMaterialSlot.User1, Last = (int)VehicleMaterialSlot.User9;
     const string Tag = "Quality of Life parts:";
     static bool themesLogged;
+
+    sealed record PaintSnapshot(float TintR, float TintG, float TintB, float Saturation, float Roughness, float Metallic, float Condition, float Grime, float Scale, string ColourMapUri);
+    static PaintSnapshot? copiedPaint;
 
     static IEditableVehicleMaterialPainter Jobs(VehicleMaterialPainter p) => p.Cast<IEditableVehicleMaterialPainter>();
 
@@ -132,7 +135,7 @@ public static class PartPaint
     static int Count<T>(Il2CppSystem.Collections.Generic.IReadOnlyList<T> list) => list.Cast<Il2CppSystem.Collections.Generic.IReadOnlyCollection<T>>().Count;
 
     /// The painter painting this part now, or null.
-    static VehicleMaterialPainter? PainterOf(VehicleObject part)
+    internal static VehicleMaterialPainter? PainterOf(VehicleObject part)
     {
         var transform = part.GetComponent<VehicleTransform>();
         if (transform == null) return null;
@@ -145,7 +148,7 @@ public static class PartPaint
         return null;
     }
 
-    static VehicleMaterialPainter? PainterOf(int vuid) =>
+    internal static VehicleMaterialPainter? PainterOf(int vuid) =>
         DesignEditor.Instance?.AllParts().FirstOrDefault(o => (int)o.VUID == vuid) is { } part ? PainterOf(part) : null;
 
     /// Part number -> own paint slot, read from the own paint jobs' descriptions.
@@ -213,52 +216,137 @@ public static class PartPaint
         int vuid = (int)__instance.Component.VehicleObject.VUID;
         var owners = OwnersNow(p);
         int slot = owners.GetValueOrDefault(vuid);
-        int used = owners.Values.DefaultIfEmpty(First - 1).Max() - First + 1; // own paints in use
+        int used = owners.Values.DefaultIfEmpty(First - 1).Max() - First + 1;
         var parts = editor.SelectedParts().Append(vuid).Distinct().ToList();
         Ui.Section(layout, "Own paint");
-        // Cycles: vehicle paint, own paint 1, 2, ... up to one more than in use, then back.
-        int next = slot == 0 ? First : slot - First + 1 < Math.Min(used + 1, Last - First + 1) ? slot + 1 : 0;
-        ui.InfoField($"Applies to {parts.Count} selected part{(parts.Count == 1 ? "" : "s")}. Parts sharing a preset update together. Ctrl+Z undoes.", 2);
-        var tip = new Tip("Choose a paint preset", $"Click to switch to {(next == 0 ? "vehicle paint" : Name(next))}. Presets can be shared across parts; interior paint is untouched.");
-        ui.Button($"Paint: {(slot == 0 ? "vehicle" : Name(slot))}", Ui.Callback(() => Ui.Guard("Own paint", () =>
-        {
-            if (editor.CaptureBlocked()) return;
-            Commit();
-            Assign(p, parts, next);
-            __instance.RequestRedraw();
-        })), tip);
-        if (slot == 0 || Jobs(p).GetPaintJob(slot) is not { } job) return;
 
-        // The own paint's settings, as the Paint tab has them for the vehicle's paints. Each drag is one Ctrl+Z step.
-        void Slider(string label, string what, Func<PaintJob, float> get, Action<PaintJob, float> set, float min = 0, float max = 100) =>
-            ui.Slider(label, get(job) * 100, min, max, Ui.FloatCallback(v => Ui.Guard("Own paint", () => Slide(vuid, slot, what, get, set, v / 100))));
-        Slider("Red (%)", "red", j => j.TintR, (j, v) => j.TintR = v);
-        Slider("Green (%)", "green", j => j.TintG, (j, v) => j.TintG = v);
-        Slider("Blue (%)", "blue", j => j.TintB, (j, v) => j.TintB = v);
-        Slider("Saturation (%)", "saturation", j => j.Saturation, (j, v) => j.Saturation = v);
-        Slider("Roughness (%)", "roughness", j => j.Roughness, (j, v) => j.Roughness = v);
-        Slider("Metallic (%)", "metallic", j => j.Metallic, (j, v) => j.Metallic = v);
-        Slider("Condition (%)", "condition", j => j.Condition, (j, v) => j.Condition = v);
-        Slider("Grime (%)", "grime", j => j.Grime, (j, v) => j.Grime = v);
-        Slider("Camo scale (%)", "camo scale", j => j.Scale, (j, v) => j.Scale = v, 10, 400);
-        // Camo: none, or one of the images in My Games\Sprocket\Paint (stored the way the Paint tab stores them).
-        var camos = Camos();
-        string camo = job.ColourMapUri ?? "", nextCamo = camos[(camos.IndexOf(camo) + 1) % camos.Count];
-        var camoTip = new Tip("Choose camouflage", $"Click to use {Short(nextCamo)}. Cycles through no camouflage and images in Documents\\My Games\\Sprocket\\Paint. Applies to every part using this preset. Ctrl+Z undoes it.");
-        ui.Button($"Camo: {Short(camo)}", Ui.Callback(() => Ui.Guard("Own paint", () =>
+        int sharedCount = slot == 0 ? 0 : owners.Count(o => o.Value == slot);
+        ui.InfoField(slot == 0
+            ? $"Vehicle paint — applies to {parts.Count} selected part{(parts.Count == 1 ? "" : "s")}. Pick a preset below. Ctrl+Z undoes."
+            : $"{Name(slot)} — shared by {sharedCount} part{(sharedCount == 1 ? "" : "s")} ({parts.Count} selected). Ctrl+Z undoes.", 2);
+
+        // Direct 1-click preset selector: Vehicle + Preset 1..N (no multi-click cycling).
+        int presetCount = Math.Clamp(used + 1, 1, Last - First + 1);
+        void PresetButton(string label, int targetSlot, string tipBody)
         {
-            if (editor.CaptureBlocked()) return;
-            Commit();
-            void Put(string uri)
+            bool active = slot == targetSlot && parts.All(v => owners.GetValueOrDefault(v) == targetSlot);
+            var tip = new Tip(label, tipBody);
+            ui.Button(active ? $"● {label}" : label, Ui.Callback(() => Ui.Guard("Own paint", () =>
             {
-                if (PainterOf(vuid) is not { } q || Jobs(q).GetPaintJob(slot) is not { } j) return;
-                j.ColourMapUri = uri;
-                Repaint(q, slot);
-                Hotkeys.Current?.RequestRedraw();
+                if (editor.CaptureBlocked()) return;
+                if (active) return;
+                Commit();
+                Assign(p, parts, targetSlot);
+                __instance.RequestRedraw();
+            })), tip);
+        }
+        PresetButton("Vehicle paint", 0, "Use the vehicle's primary paint on selected parts. Ctrl+Z undoes.");
+        for (int i = 1; i <= presetCount; i++)
+        {
+            int targetSlot = First + i - 1;
+            string label = i > used ? $"Preset {i} (new)" : $"Preset {i}";
+            PresetButton(label, targetSlot, $"Switch selected parts to Preset {i}. Parts sharing a preset update together. Ctrl+Z undoes.");
+        }
+
+        // Quick actions: Copy paint (eyedropper), Paste paint, Reset to vehicle.
+        var copyTip = new Tip("Copy paint", "Copy this part's current paint settings (colour, roughness, metallic, grime, camo) so you can paste onto another preset.");
+        ui.Button("Copy paint", Ui.Callback(() => Ui.Guard("Own paint", () =>
+        {
+            if (Jobs(p).GetPaintJob(slot) is not { } src) return;
+            copiedPaint = SnapshotOf(src);
+            editor.Say($"Copied {(slot == 0 ? "vehicle paint" : Name(slot))}.", 3);
+            __instance.RequestRedraw();
+        })), copyTip);
+
+        if (slot != 0 && copiedPaint is { } clip)
+        {
+            var pasteTip = new Tip("Paste paint", $"Apply the copied paint settings to {Name(slot)}. Ctrl+Z undoes.");
+            ui.Button("Paste paint", Ui.Callback(() => Ui.Guard("Own paint", () =>
+            {
+                if (editor.CaptureBlocked()) return;
+                Commit();
+                if (Jobs(p).GetPaintJob(slot) is not { } cur) return;
+                var before = SnapshotOf(cur);
+                void PutSnap(PaintSnapshot s)
+                {
+                    if (PainterOf(vuid) is not { } q || Jobs(q).GetPaintJob(slot) is not { } j) return;
+                    ApplySnapshot(j, s);
+                    Repaint(q, slot);
+                    Hotkeys.Current?.RequestRedraw();
+                }
+                if (!editor.Undoable($"{Name(slot)} paste paint", () => PutSnap(clip), () => PutSnap(before))) PutSnap(clip);
+                editor.Say($"Pasted paint to {Name(slot)}. Ctrl+Z undoes.", 4);
+            })), pasteTip);
+        }
+
+        if (slot != 0)
+        {
+            var resetTip = new Tip("Reset to vehicle", "Return selected parts to the vehicle's primary paint. Ctrl+Z undoes.");
+            ui.Button("Reset to vehicle", Ui.Callback(() => Ui.Guard("Own paint", () =>
+            {
+                if (editor.CaptureBlocked()) return;
+                Commit();
+                Assign(p, parts, 0);
+                __instance.RequestRedraw();
+            })), resetTip);
+        }
+
+        if (slot != 0 && Jobs(p).GetPaintJob(slot) is { } job)
+        {
+            // The own paint's settings, as the Paint tab has them for the vehicle's paints. Each drag is one Ctrl+Z step.
+            void Slider(string label, string what, Func<PaintJob, float> get, Action<PaintJob, float> set, float min = 0, float max = 100) =>
+                ui.Slider(label, get(job) * 100, min, max, Ui.FloatCallback(v => Ui.Guard("Own paint", () => Slide(vuid, slot, what, get, set, v / 100))));
+            Slider("Red (%)", "red", j => j.TintR, (j, v) => j.TintR = v);
+            Slider("Green (%)", "green", j => j.TintG, (j, v) => j.TintG = v);
+            Slider("Blue (%)", "blue", j => j.TintB, (j, v) => j.TintB = v);
+            Slider("Saturation (%)", "saturation", j => j.Saturation, (j, v) => j.Saturation = v);
+            Slider("Roughness (%)", "roughness", j => j.Roughness, (j, v) => j.Roughness = v);
+            Slider("Metallic (%)", "metallic", j => j.Metallic, (j, v) => j.Metallic = v);
+            Slider("Condition (%)", "condition", j => j.Condition, (j, v) => j.Condition = v);
+            Slider("Grime (%)", "grime", j => j.Grime, (j, v) => j.Grime = v);
+            Slider("Camo scale (%)", "camo scale", j => j.Scale, (j, v) => j.Scale = v, 10, 400);
+
+            // Camo: Prev / Next / Clear buttons with current name shown cleanly.
+            var camos = Camos();
+            string camo = job.ColourMapUri ?? "";
+            int curIdx = Math.Max(0, camos.IndexOf(camo));
+            string prevCamo = camos[(curIdx - 1 + camos.Count) % camos.Count];
+            string nextCamo = camos[(curIdx + 1) % camos.Count];
+            void SetCamo(string target)
+            {
+                if (editor.CaptureBlocked()) return;
+                Commit();
+                void Put(string uri)
+                {
+                    if (PainterOf(vuid) is not { } q || Jobs(q).GetPaintJob(slot) is not { } j) return;
+                    j.ColourMapUri = uri;
+                    Repaint(q, slot);
+                    Hotkeys.Current?.RequestRedraw();
+                }
+                if (!editor.Undoable($"{Name(slot)} camo", () => Put(target), () => Put(camo))) Put(target);
             }
-            if (!editor.Undoable($"{Name(slot)} camo", () => Put(nextCamo), () => Put(camo))) Put(nextCamo);
-        })), camoTip);
+            ui.InfoField($"Camo: {Short(camo)}", 1);
+            var prevTip = new Tip("Previous camo", $"Switch to {Short(prevCamo)}. Ctrl+Z undoes.");
+            ui.Button("< Prev camo", Ui.Callback(() => Ui.Guard("Own paint", () => SetCamo(prevCamo))), prevTip);
+            var nextTip = new Tip("Next camo", $"Switch to {Short(nextCamo)}. Ctrl+Z undoes.");
+            ui.Button("Next camo >", Ui.Callback(() => Ui.Guard("Own paint", () => SetCamo(nextCamo))), nextTip);
+            if (!string.IsNullOrEmpty(camo))
+            {
+                var clearCamoTip = new Tip("Clear camo", "Remove camouflage from this preset. Ctrl+Z undoes.");
+                ui.Button("Clear camo", Ui.Callback(() => Ui.Guard("Own paint", () => SetCamo(""))), clearCamoTip);
+            }
+        }
     });
+
+    static PaintSnapshot SnapshotOf(PaintJob j) => new(j.TintR, j.TintG, j.TintB, j.Saturation, j.Roughness, j.Metallic, j.Condition, j.Grime, j.Scale, j.ColourMapUri ?? "");
+
+    static void ApplySnapshot(PaintJob j, PaintSnapshot s)
+    {
+        j.TintR = s.TintR; j.TintG = s.TintG; j.TintB = s.TintB;
+        j.Saturation = s.Saturation; j.Roughness = s.Roughness; j.Metallic = s.Metallic;
+        j.Condition = s.Condition; j.Grime = s.Grime; j.Scale = s.Scale;
+        j.ColourMapUri = s.ColourMapUri;
+    }
 
     /// A slider being dragged: the change shows at once; when it's left alone (or another setting is touched) the
     /// whole drag becomes one undoable step.

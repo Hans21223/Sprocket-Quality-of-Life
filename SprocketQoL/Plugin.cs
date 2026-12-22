@@ -14,7 +14,7 @@ namespace SprocketQoL;
 [BepInDependency(ModApi.Guid, BepInDependency.DependencyFlags.SoftDependency)] // Sprocket Mod API, if installed (ModApi.cs)
 public sealed class Plugin : BasePlugin
 {
-    internal const string Version = "1.13.2";
+    internal const string Version = "1.13.3";
     internal static ManualLogSource ModLog = null!;
     internal static ConfigEntry<bool>? AutoUpdate;
     internal static ConfigEntry<string>? Folded;
@@ -35,7 +35,8 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<int>? BackupsKept;
     internal static ConfigEntry<float>? RotationSnap;
     internal static ConfigEntry<bool>? MirrorMerge, MirrorSplit, MirrorRivets, TurretMirror, RelativeSnap;
-    internal static ConfigEntry<bool>? RivetPreview, RivetSnap;
+    internal static ConfigEntry<bool>? RivetPreview, RivetSnap, HidePartHighlight;
+    internal static ConfigEntry<bool>? LegacyToolMode, InteractiveToolDrag, ToolAdjustPopups;
     internal static ConfigEntry<bool>? BetterMeshPicking, HoverMeasurements;
     internal static ConfigEntry<float>? MeshPickRadius;
     internal static ConfigEntry<float>? MeshSurfaceAllowance;
@@ -74,10 +75,14 @@ public sealed class Plugin : BasePlugin
         RotationAngle = Config.Bind("Editor", "Rotation angle", true, "Show the current rotation angle next to the cursor while rotating parts or points.");
         SlidePanel = Config.Bind("Panels", "Slide panel", true, "Show a small popup after an edge slide to tweak amount, Even, Flip, and Clamp (Sprocket 0.2.57+).");
         SlideAfterCut = Config.Bind("Editor", "Slide after cut", true, "Immediately slide a single loop cut after creating it (Sprocket 0.2.57+).");
+        LegacyToolMode = Config.Bind("Editor", "Legacy tool mode", false, "Use instant one-click mesh tools without live drag editing or floating adjust popups.");
+        InteractiveToolDrag = Config.Bind("Editor", "Interactive tool drag", true, "Preview and adjust Bevel, Smooth Edge, Fillet, Inset, Extrude, and Loop Cut by dragging the mouse before applying.");
+        ToolAdjustPopups = Config.Bind("Panels", "Tool adjust popups", true, "Show a compact floating adjust popup after applying mesh tools so you can fine-tune width, segments, cuts, or direction.");
         PartMassMarkers = Config.Bind("Panels", "Show part mass markers", true, "Show per-part blue mass markers when the editor's COM view filter is on.");
         HiddenPartOpacity = Config.Bind("Panels", "Hidden part opacity", 0f, new ConfigDescription(
             "Visibility of parts hidden with F2 or F3 (0% = completely invisible, 1-100% = see-through ghost, still click-through).",
             new AcceptableValueRange<float>(0f, 100f)));
+        HidePartHighlight = Config.Bind("Panels", "Hide part highlight", false, "Hide the yellow selection and hover outline/stripe overlay on parts in the vehicle editor.");
         FlashlightPercent = Config.Bind("Panels", "Flashlight brightness", 80f, "Flashlight (F6) brightness as a percentage of sunlight.");
         FullbrightPercent = Config.Bind("Panels", "Fullbright brightness", 25f, "Fullbright (F7) light brightness as a percentage of sunlight.");
         RotationSnap = Config.Bind("Editor", "Rotation snap (degrees)", 0f, "Custom rotation snap step in degrees when rotation snap is on (0 uses Sprocket's default).");

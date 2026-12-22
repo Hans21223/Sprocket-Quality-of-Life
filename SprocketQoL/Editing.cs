@@ -555,7 +555,7 @@ public sealed class DesignEditor : MonoBehaviour
                 foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Mesh tools", MeshTools.LeftEditor),
                              ("Gear speeds", GearSpeeds.LeftEditor), ("Predictive build assist", BuildAssist.LeftEditor), ("Mesh selection", MeshSelection.LeftEditor),
                              ("QoL Workshop", WorkshopLibrary.LeftEditor), ("Tool search", CommandPalette.LeftEditor), ("Part patterns", PartPatterns.LeftEditor),
-                             ("Own paint", PartPaint.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor) })
+                             ("Own paint", PartPaint.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("Tool drag assist", ToolDragAssist.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor) })
                     Ui.Guard(feature, leave);
         });
         if (!EditorModal.BlocksInput) Ui.Guard("OBJ menu", ObjTransfer.Update);
@@ -567,10 +567,12 @@ public sealed class DesignEditor : MonoBehaviour
         {
             if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Right-click menu", RightClickMenu.Update);
             if (!PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Slide", SlideAssist.Tick);
+            Ui.Guard("Tool drag assist", ToolDragAssist.Tick);
             Ui.Guard("Rivet assist", RivetAssist.Tick);
-            Ui.Guard("Mesh tools keys", MeshTools.Keys);
+            if (!ToolDragAssist.Active) Ui.Guard("Mesh tools keys", MeshTools.Keys);
             Ui.Guard("Show only selected", IsolateView.Keys);
             Ui.Guard("Own paint", PartPaint.Tick);
+            Ui.Guard("Part highlight", PartHighlightToggle.Tick);
             Ui.Guard("Hotkeys", Hotkeys.Keys);
             Ui.Guard("Part clipboard", PartClipboard.Update);
             Ui.Guard("Gear speeds", GearSpeeds.Update);
@@ -992,6 +994,8 @@ public sealed class DesignEditor : MonoBehaviour
     public void OnDestroy()
     {
         Ui.Guard("Part visibility", IsolateView.LeftEditor);
+        Ui.Guard("Part highlight", PartHighlightToggle.LeftEditor);
+        Ui.Guard("Tool drag assist", ToolDragAssist.LeftEditor);
         Ui.Guard("Mirror rivets", MirrorRivets.LeftEditor);
         Ui.Guard("Rivet assist", RivetAssist.LeftEditor);
         Ui.Guard("UI scale", UiScale.Restore);
@@ -1013,6 +1017,7 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Create Hole preview", HoleQuality.DrawHovered);
             Ui.Guard("Tool hover outline", MeshTools.DrawHoverTool);
             Ui.Guard("Slide", SlideAssist.Draw);
+            Ui.Guard("Tool drag assist", ToolDragAssist.Draw);
             Ui.Guard("Rotation angle", RotationSnap.DrawAngle);
             Ui.Guard("Turret preview", TurretPreview.Draw);
             Ui.Guard("Rivet assist", RivetAssist.Draw);
