@@ -269,6 +269,10 @@ internal static class MeshSelection
         // Not before the editor's pointer context is set up (while a design loads it isn't, and sampling then throws).
         if (HoverBlocked() || Ui.PointerOverGameUi() || Hotkeys.Current is not { } editor || editor.meshEditor?.Mesh?.EditMesh == null
             || editor.meshEditor.context?.operatorContext?.observer == null) return;
+        // Skip forced hover raycasts while dragging/transforming or zooming/orbiting the camera.
+        if (DesignEditor.Instance?.Core?.Editor?.OperationInProgress == true || Time.frameCount - Hotkeys.TransformFrame <= 2) return;
+        if (Mouse.current is { } mouse && (mouse.leftButton.isPressed || mouse.rightButton.isPressed || mouse.middleButton.isPressed
+            || MathF.Abs(mouse.scroll.ReadValue().y) > 0.01f)) return;
         bool cycling = !unavailable && Plugin.BetterMeshPicking?.Value != false && MeshAssistSettings.CyclePicking?.Value != false
             && editor.meshEditor.SelectType is MeshEditType.Vertex or MeshEditType.Edge;
         bool measure = Plugin.HoverMeasurements?.Value != false;

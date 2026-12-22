@@ -244,6 +244,10 @@ public static partial class MeshTools
     internal static void TickPrecision()
     {
         if(!selectionMeasures||Time.unscaledTime<nextSelectionMeasure||Hotkeys.Current is not { } e||e.meshEditor.Mesh?.EditMesh is not { } mesh) return;
+        // Never scan renderers or rebuild the Inspector UI mid-drag/transform (causes periodic stutter on slower CPUs).
+        if (DesignEditor.Instance?.Core?.Editor?.OperationInProgress == true
+            || Time.frameCount - Hotkeys.TransformFrame <= 2
+            || UnityEngine.InputSystem.Mouse.current?.leftButton.isPressed == true) return;
         nextSelectionMeasure=Time.unscaledTime+.25f;
         // Only the selected elements are read (review WF-05: this read and stored the whole shape 4 times a second).
         var picked=Selected(mesh);var points=picked.Points;
