@@ -182,14 +182,6 @@ internal static class ModOptions
         Toggle(ui, Plugin.MirrorRivets, "Mirror rivets", "With Mirror on, rivet edits also apply to the opposite side.");
         Toggle(ui, Plugin.TurretMirror, "Turret mirror", "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.");
 
-        ui.Header("Tools");
-        Toggle(ui, Plugin.LegacyToolMode, "Legacy mode", "Use instant one-click mesh tools without live drag editing or floating adjust popups.", () =>
-        {
-            if (Plugin.LegacyToolMode?.Value == true) ToolDragAssist.CancelAll();
-        });
-        Toggle(ui, Plugin.InteractiveToolDrag, "Drag editing", "Preview and adjust Bevel, Smooth Edge, Fillet, Inset, Extrude, and Loop Cut by dragging the mouse before applying.");
-        Toggle(ui, Plugin.ToolAdjustPopups, "Adjust popups", "Show a floating adjust popup after applying mesh tools so you can fine-tune parameters cleanly.");
-
         if (!SlideAssist.Available) return;
         ui.Header("Slide");
         Toggle(ui, Plugin.SlidePanel, "Slide panel", "Shows a small popup after an edge slide to tweak amount, Even, Flip, and Clamp. While sliding, type a percentage or hold Apply prediction to align.");

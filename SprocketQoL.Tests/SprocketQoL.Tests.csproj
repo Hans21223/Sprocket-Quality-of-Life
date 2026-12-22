@@ -54,7 +54,6 @@
     <Compile Include="..\SprocketQoL\PartVisibilityState.cs" Link="PartVisibilityState.cs" />
     <Compile Include="..\SprocketQoL\FeedbackQolMath.cs" Link="FeedbackQolMath.cs" />
     <Compile Include="..\SprocketQoL\RivetAssistMath.cs" Link="RivetAssistMath.cs" />
-    <Compile Include="..\SprocketQoL\ToolPopupMath.cs" Link="ToolPopupMath.cs" />
     <Compile Include="..\SprocketQoL\RuntimeSafety.cs" Link="RuntimeSafety.cs" />
     <Compile Include="..\SprocketQoL\NativeHookAbi.cs" Link="NativeHookAbi.cs" />
     <Compile Include="..\SprocketQoL\CameraPrecisionMath.cs" Link="CameraPrecisionMath.cs" />

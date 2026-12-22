@@ -97,25 +97,9 @@ public static partial class MeshTools
     static void Outline(PlateStructureEditor editor, Func<EditMesh, (bool, string)> apply)
     {
         var live = editor.meshEditor?.Mesh?.EditMesh;
-        if (live == null || hoverWire is not { } wire) return;
-        var preview = BuildPreviewWire(live, apply);
-        if (!preview.Valid) return;
-        hoverWire = (wire.Key, preview.Points, preview.Faces, preview.Gone);
-    }
-
-    /// Runs `apply` on a cloned `EditMesh` (never mutating `live`) and returns the face-diff wireframe to draw.
-    internal static (bool Valid, string Message, Vector3[] Points, int[][] Faces, bool Gone) BuildPreviewWire(
-        EditMesh live, Func<EditMesh, (bool, string)> apply)
-    {
-        if (live == null)
-            return (false, "no mesh", Array.Empty<Vector3>(), Array.Empty<int[]>(), false);
-        if (CloneProblem(live) is string prob)
-            return (false, prob, Array.Empty<Vector3>(), Array.Empty<int[]>(), false);
+        if (live == null || CloneProblem(live) != null || hoverWire is not { } wire) return;
         var copy = new EditMesh(live);
-        var (ok, msg) = apply(copy);
-        if (!ok) return (false, msg, Array.Empty<Vector3>(), Array.Empty<int[]>(), false);
-        if (CloneProblem(copy) is string copyProb)
-            return (false, copyProb, Array.Empty<Vector3>(), Array.Empty<int[]>(), false);
+        if (!apply(copy).Item1) return;
         // A face by its corners' positions (to 0.01 mm), whichever corner it starts at: a number, not text (formatting
         // every corner of a big shape as text took a noticeable moment on each hover).
         static long Corners(Face f)
@@ -143,8 +127,8 @@ public static partial class MeshTools
             return (points.ToArray(), faces.ToArray());
         }
         var (made, madeFaces) = Except(copy, All(live));
-        if (made.Length > 0) return (true, msg, made, madeFaces, false);
+        if (made.Length > 0) { hoverWire = (wire.Key, made, madeFaces, false); return; }
         var (gone, goneFaces) = Except(live, All(copy));
-        return (true, msg, gone, goneFaces, true);
+        hoverWire = (wire.Key, gone, goneFaces, true);
     }
 }
