@@ -15,15 +15,27 @@ internal static class InputShield
     internal static bool Claimed => claimedFrame >= Time.frameCount - 1;
 
     /// Once a frame (late): the game's mouse controls off while claimed, back on once not.
+    /// Never hijacks an active drag/orbit that started outside a QoL box (disabling an InputAction mid-drag
+    /// can drop its release event and leave Left/Right click stuck in Sprocket).
     internal static void Update()
     {
         if (claimedFrame >= Time.frameCount - 1)
         {
-            var on = InputSystem.ListEnabledActions();
-            for (int i = 0; i < on.Count; i++)
-                if (on[i]?.actionMap?.name is not "UI" && UsesMouse(on[i])) { on[i].Disable(); off.Add(on[i]); }
+            if (off.Count == 0 && Mouse.current is { } mouse)
+            {
+                bool activeDrag = (mouse.leftButton.isPressed && !mouse.leftButton.wasPressedThisFrame)
+                    || (mouse.rightButton.isPressed && !mouse.rightButton.wasPressedThisFrame)
+                    || (mouse.middleButton.isPressed && !mouse.middleButton.wasPressedThisFrame);
+                if (activeDrag) return;
+            }
+            if (off.Count == 0)
+            {
+                var on = InputSystem.ListEnabledActions();
+                for (int i = 0; i < on.Count; i++)
+                    if (on[i]?.actionMap?.name is not "UI" && UsesMouse(on[i])) { on[i].Disable(); off.Add(on[i]); }
+            }
         }
-        else Release();
+        else if (off.Count > 0) Release();
     }
 
     internal static void Release()

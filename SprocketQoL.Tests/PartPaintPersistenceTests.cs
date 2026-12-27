@@ -97,6 +97,14 @@ static class PartPaintPersistenceTests
             Check(fixtureJson == saved.ToJsonString(), "normalization never rewrites the saved JSON fixture");
             Check(reloaded["objects"]!.ToJsonString() == saved["objects"]!.ToJsonString(), "paint persistence preserves owner part IDs and hierarchy");
         }
-        Console.WriteLine($"PART_PAINT_PERSISTENCE_TESTS_OK: {checks} checks (native slot bounds, saved metadata, owner IDs, malformed input)");
+
+        // TrimmedSlotCount: shrinks back to vanilla 3 slots when all QoL presets are cleared, or to highest active preset.
+        Check(PartPaintPersistence.TrimmedSlotCount(14, 3, First, Array.Empty<int>()) == 3, "empty QoL presets trim back to vanilla 3 slots");
+        Check(PartPaintPersistence.TrimmedSlotCount(14, 3, First, new[] { First }) == First + 1, "only Preset 1 active trims trailing empty slots");
+        Check(PartPaintPersistence.TrimmedSlotCount(14, 3, First, new[] { First, First + 3 }) == First + 4, "trims after highest active preset");
+        Check(PartPaintPersistence.TrimmedSlotCount(14, 3, First, new[] { Last }) == 14, "highest preset active keeps full count");
+        Check(PartPaintPersistence.TrimmedSlotCount(3, 3, First, Array.Empty<int>()) == 3, "already vanilla 3 slots unchanged");
+
+        Console.WriteLine($"PART_PAINT_PERSISTENCE_TESTS_OK: {checks} checks (native slot bounds, saved metadata, owner IDs, trimming, malformed input)");
     }
 }

@@ -159,7 +159,7 @@ internal static class ModOptions
         Slider(ui, Plugin.HiddenPartOpacity, "Hide opacity (%)", 0, 100, 5, IsolateView.RefreshOpacity);
         Toggle(ui, Plugin.HidePartHighlight, "Hide highlight", "Hide the yellow outline and diagonal stripe overlay on selected or hovered parts.", PartHighlightToggle.ApplyNow);
         Slider(ui, Plugin.FlashlightPercent, "Flashlight (%)", 5, 300, 5);
-        Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1);
+        Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1, MeshTools.RefreshFullbright);
         Toggle(ui, Plugin.StopNaNs, "Black box fix", "Fix black boxes caused by smoke and fire on some GPUs (enables Stop NaNs on cameras; slight GPU cost).");
         ui.InfoField("Light brightness is % of sunlight. Hide opacity 0% makes F2/F3 hidden parts completely invisible.", 2);
 

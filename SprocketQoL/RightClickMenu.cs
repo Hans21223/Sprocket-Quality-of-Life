@@ -403,24 +403,25 @@ public static class RightClickMenu
     static void InvertSelection(GameInputState __0, ref bool __result) => Answer("SelectInverse", __0, ref __result);
 
     // Suppress native selection clicks when the quick menu's modifier+mouse trigger is active so selection doesn't change.
+    // Never suppress Released events so Sprocket cannot get Left/Right mouse buttons stuck held down.
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.Select))]
-    static void SuppressSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    static void SuppressSelect(VehicleEditorInputHandler __instance, GameInputState __0, ref bool __result)
     {
-        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+        if (__result && (__0 & GameInputState.Released) == 0 && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
     }
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.ExtendSelect))]
-    static void SuppressExtendSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    static void SuppressExtendSelect(VehicleEditorInputHandler __instance, GameInputState __0, ref bool __result)
     {
-        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+        if (__result && (__0 & GameInputState.Released) == 0 && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
     }
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.LoopSelect))]
-    static void SuppressLoopSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    static void SuppressLoopSelect(VehicleEditorInputHandler __instance, GameInputState __0, ref bool __result)
     {
-        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+        if (__result && (__0 & GameInputState.Released) == 0 && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
     }
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditorInputHandler), nameof(VehicleEditorInputHandler.PlateSelect))]
-    static void SuppressPlateSelect(VehicleEditorInputHandler __instance, ref bool __result)
+    static void SuppressPlateSelect(VehicleEditorInputHandler __instance, GameInputState __0, ref bool __result)
     {
-        if (__result && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
+        if (__result && (__0 & GameInputState.Released) == 0 && __instance.TryCast<VehicleEditorInputHandler>() != null && SuppressGameSelect()) __result = false;
     }
 }

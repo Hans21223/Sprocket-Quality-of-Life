@@ -47,6 +47,7 @@ internal static class IsolateView
     static Material? ghostMaterial;
     static float appliedOpacity = -1f;
     static float lastModeOpacity = -1f;
+    static float nextSubtreeScan;
     static IntPtr target;
     static int session;
     internal static bool Active => state.HasHidden;
@@ -55,20 +56,29 @@ internal static class IsolateView
 
     /// Immediately re-hide after Sprocket refreshes overlays/visibility so hidden parts never flash for even 1 frame.
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleEditor), nameof(VehicleEditor.ApplyOverlay))]
-    static void AfterApplyOverlay() => Ui.Guard("Part visibility", EnforceNow);
+    static void AfterApplyOverlay() => Ui.Guard("Part visibility", () => EnforceNow(rescanSubtrees: true));
 
-    /// Prevent hidden parts from being hovered or selected via collider raycasts.
-    [HarmonyPrefix, HarmonyPatch(typeof(VehicleComponentHoverer), nameof(VehicleComponentHoverer.SetHoverCandidate))]
-    static void BlockHiddenHover(ref IVehicleCollider item)
+    static bool IsHiddenCollider(IVehicleCollider? item)
     {
-        if (!Active || item == null) return;
+        if (item == null) return false;
         try
         {
-            var comp = item.TryCast<Component>();
-            if (comp != null && comp.GetComponentInParent<VehicleObject>() is { } part && hiddenPartPtrs.Contains(part.Pointer))
-                item = null!;
+            if (item.Owner?.VehicleObject is { } ownerPart && hiddenPartPtrs.Contains(ownerPart.Pointer)) return true;
+            if (item.AssociatedComponent?.VehicleObject is { } assocPart && hiddenPartPtrs.Contains(assocPart.Pointer)) return true;
+            if (item.Transform is { } tr && tr.GetComponentInParent<VehicleObject>() is { } trPart && hiddenPartPtrs.Contains(trPart.Pointer)) return true;
         }
         catch { }
+        return false;
+    }
+
+    /// Prevent hidden parts from being hovered or selected via IVehicleCollider raycasts.
+    [HarmonyPrefix, HarmonyPatch(typeof(VehicleComponentHoverer), nameof(VehicleComponentHoverer.SetHoverCandidate))]
+    static bool BlockHiddenHover(ref IVehicleCollider item)
+    {
+        if (!Active || item == null) return true;
+        if (!IsHiddenCollider(item)) return true;
+        item = null!;
+        return false;
     }
 
     internal static void Keys()
@@ -98,7 +108,7 @@ internal static class IsolateView
             ApplyHidden(editor);
             // Deselect hidden parts immediately so their MeshEditor closes and cannot be raycasted/clicked.
             try { editor.Core?.Editor?.Selector?.DeselectAll(); } catch { }
-            EnforceNow();
+            EnforceNow(rescanSubtrees: false);
         }
         catch { Show(); throw; }
         editor.Say($"Hidden {state.Hidden.Count} part{(state.Hidden.Count == 1 ? "" : "s")}. {Keybinds.Shown("showAllParts")} shows all.", 4);
@@ -154,22 +164,25 @@ internal static class IsolateView
         float opacity = CurrentOpacity();
         if (MathF.Abs(opacity - lastModeOpacity) > 1e-3f) RefreshOpacity();
         if (editor.IsBusy || PhotoShot.Capturing || DrawingSheet.Capturing) return;
-        EnforceNow();
+        bool rescan = Time.unscaledTime >= nextSubtreeScan;
+        if (rescan) nextSubtreeScan = Time.unscaledTime + 0.5f;
+        EnforceNow(rescanSubtrees: rescan);
     }
 
     /// Runs every frame in LateUpdate (after all game Update/selection/overlay logic and before Unity renders).
+    /// Only checks cached renderers/colliders/decals — ZERO GetComponentsInChildren calls per frame!
     internal static void EnforceLate()
     {
         if (!Active) return;
         var editor = DesignEditor.Instance;
         if (editor?.IsReady != true || editor.Session != session || editor.Core?.Target?.Pointer != target) { Show(); return; }
         if (editor.IsBusy || PhotoShot.Capturing || DrawingSheet.Capturing) return;
-        EnforceNow();
+        EnforceNow(rescanSubtrees: false);
     }
 
-    /// Zero-FindObjectsOfType enforcement: re-applies hidden/ghost state on all tracked components and
-    /// checks only the hidden VehicleObjects' own subtrees for newly rebuilt renderers/colliders/decals.
-    static void EnforceNow()
+    /// Fast per-frame enforcement on cached components; only scans hidden part subtrees for newly rebuilt
+    /// renderers/colliders/decals when `rescanSubtrees` is true (on overlay refresh or every 0.5 s).
+    static void EnforceNow(bool rescanSubtrees = false)
     {
         if (!Active || PhotoShot.Capturing || DrawingSheet.Capturing) return;
         float opacity = CurrentOpacity();
@@ -185,7 +198,8 @@ internal static class IsolateView
         foreach (var d in projectors.Values)
             try { if (d != null && d.enabled) d.enabled = false; } catch { }
 
-        // Catch any newly rebuilt renderer/collider/decal on hidden parts on the exact same frame before rendering.
+        if (!rescanSubtrees) return;
+
         for (int i = 0; i < hiddenParts.Count; i++)
         {
             var part = hiddenParts[i];
@@ -195,7 +209,9 @@ internal static class IsolateView
                 var partPtr = part.Pointer;
                 foreach (var r in part.GetComponentsInChildren<Renderer>(true))
                 {
-                    if (r == null || r.GetComponentInParent<VehicleObject>()?.Pointer != partPtr) continue;
+                    if (r == null) continue;
+                    var owner = r.GetComponentInParent<VehicleObject>();
+                    if (owner != null && owner.Pointer != partPtr && !hiddenPartPtrs.Contains(owner.Pointer)) continue;
                     if (!renderers.TryGetValue(r.Pointer, out var entry))
                     {
                         if (!r.enabled) continue;
@@ -206,13 +222,17 @@ internal static class IsolateView
                 }
                 foreach (var c in part.GetComponentsInChildren<Collider>(true))
                 {
-                    if (c == null || !c.enabled || c.GetComponentInParent<VehicleObject>()?.Pointer != partPtr) continue;
+                    if (c == null || !c.enabled) continue;
+                    var owner = c.GetComponentInParent<VehicleObject>();
+                    if (owner != null && owner.Pointer != partPtr && !hiddenPartPtrs.Contains(owner.Pointer)) continue;
                     if (!colliders.ContainsKey(c.Pointer)) colliders[c.Pointer] = c;
                     c.enabled = false;
                 }
                 foreach (var d in part.GetComponentsInChildren<DecalProjector>(true))
                 {
-                    if (d == null || !d.enabled || d.GetComponentInParent<VehicleObject>()?.Pointer != partPtr) continue;
+                    if (d == null || !d.enabled) continue;
+                    var owner = d.GetComponentInParent<VehicleObject>();
+                    if (owner != null && owner.Pointer != partPtr && !hiddenPartPtrs.Contains(owner.Pointer)) continue;
                     if (!projectors.ContainsKey(d.Pointer)) projectors[d.Pointer] = d;
                     d.enabled = false;
                 }

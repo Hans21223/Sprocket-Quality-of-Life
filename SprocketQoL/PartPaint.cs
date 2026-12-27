@@ -15,6 +15,7 @@ namespace SprocketQoL;
 [HarmonyPatch]
 public static class PartPaint
 {
+    internal const int NativeSlotCount = 3; // Exterior (0), Powertrain (1), Interior (2)
     internal const int First = (int)VehicleMaterialSlot.User1, Last = (int)VehicleMaterialSlot.User9;
     const string Tag = "Quality of Life parts:";
     static bool themesLogged;
@@ -291,6 +292,18 @@ public static class PartPaint
             })), resetTip);
         }
 
+        if (owners.Count > 0 || Jobs(p).PaintJobCount > NativeSlotCount)
+        {
+            var stripTip = new Tip("Clear all presets (vanilla)", "Reset every part on this vehicle to vehicle paint and trim QoL paint slots back to vanilla 3 slots for sharing with unmodded players. Ctrl+Z undoes.");
+            ui.Button("Clear all presets (vanilla)", Ui.Callback(() => Ui.Guard("Own paint", () =>
+            {
+                if (editor.CaptureBlocked()) return;
+                Commit();
+                ClearAllPresets(p, vuid);
+                __instance.RequestRedraw();
+            })), stripTip);
+        }
+
         if (slot != 0 && Jobs(p).GetPaintJob(slot) is { } job)
         {
             // The own paint's settings, as the Paint tab has them for the vehicle's paints. Each drag is one Ctrl+Z step.
@@ -469,10 +482,13 @@ public static class PartPaint
         for (int s = First; s < Math.Min(jobs.PaintJobCount, Last + 1); s++)
             if (jobs.GetPaintJob(s) is { } j && (j.Description ?? "").StartsWith(Tag))
             {
-                string description = Tag + " " + string.Join(" ", owners.Where(o => o.Value == s).Select(o => o.Key).OrderBy(v => v));
-                if (j.Description == description) continue;
-                j.Description = description;
-                changed.Add(s); // removals matter too, including a reset to vehicle paint
+                var slotOwners = owners.Where(o => o.Value == s).Select(o => o.Key).OrderBy(v => v).ToArray();
+                string description = slotOwners.Length == 0 ? Tag : Tag + " " + string.Join(" ", slotOwners);
+                bool modified = false;
+                if (j.Description != description) { j.Description = description; modified = true; }
+                // Clear stale custom camo URLs from empty presets so unmodded saves don't retain missing PNG references.
+                if (slotOwners.Length == 0 && !string.IsNullOrEmpty(j.ColourMapUri)) { j.ColourMapUri = ""; modified = true; }
+                if (modified) changed.Add(s); // removals matter too, including a reset to vehicle paint
             }
         ownerCache.Remove(p.Pointer); // the lists changed: read them again
         // The parts' outside materials to their slots.
@@ -492,12 +508,53 @@ public static class PartPaint
                 moved++;
             }
         }
+        // Shrink PaintJobCount back down when trailing QoL slots (or all QoL slots) are no longer used.
+        int trimmed = PartPaintPersistence.TrimmedSlotCount(jobs.PaintJobCount, NativeSlotCount, First, owners.Values);
+        if (trimmed < jobs.PaintJobCount)
+        {
+            int had = jobs.PaintJobCount;
+            p.SetPaintJobCount(trimmed);
+            SyncPaintJobIDs(p);
+            changed.RemoveWhere(s => s >= trimmed);
+            Plugin.ModLog.LogInfo($"Own paint: trimmed unused slots {had} -> {trimmed} (vanilla-clean={(trimmed <= NativeSlotCount)})");
+        }
         foreach (int slot in changed) Repaint(p, slot);
         Hotkeys.Current?.RequestRedraw();
         var check = Owners(p);
         Plugin.ModLog.LogInfo($"Own paint: {string.Join(", ", slots.Select(s => $"{s.Key} -> {(s.Value == 0 ? "vehicle" : Name(s.Value))}"))}, {moved} materials; " +
                               $"read back: {string.Join(",", slots.Keys.Select(v => $"{v}={check.GetValueOrDefault(v)}"))}");
         return moved;
+    }
+
+    static void ClearAllPresets(VehicleMaterialPainter p, int anyVuid)
+    {
+        var owners = Owners(p);
+        var before = new Dictionary<int, int>(owners);
+        var after = owners.Keys.ToDictionary(v => v, _ => 0);
+        void Strip(VehicleMaterialPainter q)
+        {
+            if (after.Count > 0) SetSlots(q, after);
+            else
+            {
+                var jobs = Jobs(q);
+                if (jobs.PaintJobCount > NativeSlotCount)
+                {
+                    int had = jobs.PaintJobCount;
+                    q.SetPaintJobCount(NativeSlotCount);
+                    SyncPaintJobIDs(q);
+                    ownerCache.Remove(q.Pointer);
+                    Plugin.ModLog.LogInfo($"Own paint: stripped empty QoL slots {had} -> {NativeSlotCount}");
+                }
+            }
+        }
+        if (before.Count > 0)
+        {
+            if (DesignEditor.Instance?.Undoable("Clear all own paints", () => Strip(PainterOf(anyVuid) ?? p),
+                                                () => SetSlots(PainterOf(anyVuid) ?? p, before)) != true)
+                Strip(p);
+        }
+        else Strip(p);
+        DesignEditor.Instance?.Say("Cleared all QoL paint presets (blueprint is now vanilla-clean). Save to update the file.", 6);
     }
 
     /// Own paint `slot`'s paint job: made if it isn't there yet (registered with the design, so it's saved, and listed

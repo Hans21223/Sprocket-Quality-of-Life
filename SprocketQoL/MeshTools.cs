@@ -943,7 +943,6 @@ public static partial class MeshTools
         if (Keybinds.Pressed("fullbright")) ToggleFullbright();
         AimFlashlight();
         PlaceFills();
-        PlaceHeadlight();
         // Ctrl turns a view the other way round (unless that view's own key needs Ctrl).
         bool Other(string id) => ctrl && !Keybinds.NeedsCtrl(id);
         if (Keybinds.Pressed("front")) LookFrom(Other("front") ? Vector3.forward : Vector3.back);
@@ -1046,12 +1045,73 @@ public static partial class MeshTools
 
     // ---------- shadows (F5) ----------
 
+    static readonly UnityEngine.Rendering.HighDefinition.FrameSettingsField[] ShadowFields =
+    {
+        UnityEngine.Rendering.HighDefinition.FrameSettingsField.ShadowMaps,
+        UnityEngine.Rendering.HighDefinition.FrameSettingsField.ContactShadows,
+        UnityEngine.Rendering.HighDefinition.FrameSettingsField.ScreenSpaceShadows,
+        UnityEngine.Rendering.HighDefinition.FrameSettingsField.Shadowmask,
+    };
+    static readonly UnityEngine.Rendering.HighDefinition.FrameSettingsField[] FullbrightAoFields =
+    {
+        UnityEngine.Rendering.HighDefinition.FrameSettingsField.SSAO,
+        UnityEngine.Rendering.HighDefinition.FrameSettingsField.SSGI,
+    };
+
+    sealed class SavedCameraOverrides
+    {
+        public readonly UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData Hd;
+        public readonly bool WasCustom;
+        public readonly Dictionary<UnityEngine.Rendering.HighDefinition.FrameSettingsField, (bool WasMasked, bool WasEnabled)> Fields = new();
+        public SavedCameraOverrides(UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData hd) => (Hd, WasCustom) = (hd, hd.customRenderingSettings);
+    }
+
+    static List<SavedCameraOverrides> ApplyCameraDisable(UnityEngine.Rendering.HighDefinition.FrameSettingsField[] fields)
+    {
+        var saved = new List<SavedCameraOverrides>();
+        foreach (var o in UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData>()))
+        {
+            if (o.TryCast<UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData>() is not { } hd) continue;
+            var rec = new SavedCameraOverrides(hd);
+            var mask = hd.renderingPathCustomFrameSettingsOverrideMask;
+            foreach (var f in fields)
+            {
+                rec.Fields[f] = (mask.mask[(uint)f], hd.renderingPathCustomFrameSettings.IsEnabled(f));
+                mask.mask[(uint)f] = true;
+                hd.renderingPathCustomFrameSettings.SetEnabled(f, false);
+            }
+            hd.renderingPathCustomFrameSettingsOverrideMask = mask;
+            hd.customRenderingSettings = true;
+            saved.Add(rec);
+        }
+        return saved;
+    }
+
+    static void RestoreCameraDisable(List<SavedCameraOverrides> saved)
+    {
+        foreach (var rec in saved)
+        {
+            if (rec.Hd == null) continue;
+            var mask = rec.Hd.renderingPathCustomFrameSettingsOverrideMask;
+            foreach (var (f, (wasMasked, wasEnabled)) in rec.Fields)
+            {
+                mask.mask[(uint)f] = wasMasked;
+                rec.Hd.renderingPathCustomFrameSettings.SetEnabled(f, wasEnabled);
+            }
+            rec.Hd.renderingPathCustomFrameSettingsOverrideMask = mask;
+            rec.Hd.customRenderingSettings = rec.WasCustom;
+        }
+        saved.Clear();
+    }
+
     // Lights whose shadows are off, with what they had, to give it back exactly.
     static readonly List<(Light Light, LightShadows Was)> shadowless = new();
+    static List<SavedCameraOverrides> shadowCameras = new();
+    static bool shadowsOff;
 
     static void ToggleShadows() => Ui.Guard("Shadows", () =>
     {
-        if (shadowless.Count > 0)
+        if (shadowsOff)
         {
             foreach (var (light, was) in shadowless)
                 if (light != null)
@@ -1059,64 +1119,25 @@ public static partial class MeshTools
                     light.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>()?.EnableShadows(true);
                     light.shadows = was;
                 }
-            DesignEditor.Instance?.Say($"Shadows back on ({shadowless.Count} lights)", 3);
             shadowless.Clear();
-            if (headlight != null) UnityEngine.Object.Destroy(headlight);
-            headlight = null;
+            RestoreCameraDisable(shadowCameras);
+            shadowsOff = false;
+            DesignEditor.Instance?.Say("Shadows back on.", 3);
+            Plugin.ModLog.LogInfo("Shadows back on");
             return;
         }
-        Light? sun = null;
         foreach (var o in UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Light>()))
             if (o.TryCast<Light>() is { } light && light.shadows != LightShadows.None)
             {
-                if (light.type == LightType.Directional && (sun == null || light.intensity > sun.intensity)) sun = light;
                 shadowless.Add((light, light.shadows));
                 light.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>()?.EnableShadows(false);
                 light.shadows = LightShadows.None;
             }
-        if (sun != null) headlight = Headlight(sun);
-        DesignEditor.Instance?.Say(shadowless.Count > 0 ? $"Shadows off ({shadowless.Count} lights). Press {Keybinds.Shown("shadows")} to restore." : "No shadow-casting lights found.", 3);
-        Plugin.ModLog.LogInfo($"Shadows off on {shadowless.Count} lights");
+        shadowCameras = ApplyCameraDisable(ShadowFields);
+        shadowsOff = true;
+        DesignEditor.Instance?.Say($"Shadows off ({shadowless.Count} lights, {shadowCameras.Count} cameras). Press {Keybinds.Shown("shadows")} to restore.", 3);
+        Plugin.ModLog.LogInfo($"Shadows off on {shadowless.Count} lights and {shadowCameras.Count} HDRP cameras (ShadowMaps/ContactShadows/ScreenSpaceShadows disabled)");
     });
-
-    // With shadows off, a headlight lights whatever the camera looks at, so the sides turned from the sun aren't black.
-    static GameObject? headlight;
-    const float HeadlightShare = 0.6f; // of the sun's strength
-
-    /// A new shadowless light with the sun's colour and part of its strength (a new object, not a copy of the sun's,
-    /// so none of the game's scripts on the sun run twice). Turned with the camera every frame by Keys.
-    static GameObject Headlight(Light sun)
-    {
-        // A point light (the game's renderer draws only one directional light: the sun's).
-        var go = new GameObject("Quality of Life headlight");
-        var light = go.AddComponent<Light>();
-        light.type = LightType.Point;
-        light.color = sun.color;
-        light.useColorTemperature = sun.useColorTemperature;
-        light.colorTemperature = sun.colorTemperature;
-        light.shadows = LightShadows.None;
-        var hd = LikeTheSun(light, sun);
-        hd.EnableShadows(false);
-        light.shadows = LightShadows.None;
-        headLux = SunLux(sun) * HeadlightShare;
-        headlight = go;
-        PlaceHeadlight();
-        Plugin.ModLog.LogInfo($"Shadows off: headlight at the camera, {headLux:0} lux on what it looks at ({HeadlightShare:P0} of the sun '{sun.name}')");
-        return go;
-    }
-
-    static float headLux;
-
-    /// At the camera (in orthographic view where a normal view's camera would be, not 100 m back), as strong as it takes
-    /// to put the set share of the sun on what the camera looks at.
-    static void PlaceHeadlight()
-    {
-        if (headlight == null || Camera.main is not { } cam) return;
-        float distance = Math.Max(1, orbit?.TargetDistance ?? 10);
-        headlight.transform.position = cam.transform.position + (ortho && orthoWhole ? cam.transform.forward * PullBack : Vector3.zero);
-        headlight.GetComponent<Light>().range = 4 * distance + 10;
-        headlight.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>()?.SetIntensity(headLux * distance * distance, UnityEngine.Rendering.LightUnit.Candela);
-    }
 
     /// A new light lights what the sun lights: the same light layers (HDRP lights only reach objects on their layers,
     /// and a new light starts on the default one). Returns its HDRP settings.
@@ -1158,77 +1179,130 @@ public static partial class MeshTools
     // ---------- fullbright (F7) ----------
 
     static readonly List<GameObject> fills = new();
+    static GameObject? fullbrightVolumeObj;
+    static UnityEngine.Rendering.HighDefinition.IndirectLightingController? fullbrightIndirect;
+    static List<SavedCameraOverrides> fullbrightCameras = new();
+    static (Light Sun, float WasIntensity, UnityEngine.Rendering.HighDefinition.HDAdditionalLightData? Hd, float WasHdIntensity)? dimmedSun;
     static bool fullbrightShadows; // whether fullbright turned the shadows off (then it turns them back on)
-    internal static bool FullbrightOn { get { fills.RemoveAll(f => f == null); return fills.Count > 0; } }
-    static float FillShare => (Plugin.FullbrightPercent?.Value ?? 25) / 100; // of the sun's strength, per light
-    // From every side and every corner: 14 lights (with the sun, within the 16 directional lights HDRP draws at once).
+    internal static bool FullbrightOn { get { fills.RemoveAll(f => f == null); return fills.Count > 0 || fullbrightVolumeObj != null; } }
+    static float FillShare => Math.Clamp((Plugin.FullbrightPercent?.Value ?? 25f) / 100f, 0.01f, 2f);
+    // From every side and every corner: 14 lights surrounding the vehicle evenly.
     static readonly Vector3[] FillFrom = new[] { Vector3.down, Vector3.up, Vector3.left, Vector3.right, Vector3.forward, Vector3.back }
         .Concat(Enumerable.Range(0, 8).Select(i => new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1).normalized)).ToArray();
 
-    /// The fill lights follow the brightness slider while on.
-    static void FillBrightness() { fillsAt = -10; PlaceFills(); }
+    /// Live update when the user moves the Fullbright (%) slider in Mod Options or Drawing Studio.
+    internal static void RefreshFullbright()
+    {
+        if (!FullbrightOn) return;
+        if (fullbrightIndirect != null)
+            fullbrightIndirect.indirectDiffuseLightingMultiplier.value = 1.8f + 4.2f * FillShare;
+        fillsAt = -10;
+        PlaceFills();
+    }
 
-    /// Even light from all six sides with shadows off, so every face shows clearly whichever way it faces.
+    static void FillBrightness() => RefreshFullbright();
+
+    static void DisableFullbright(bool announce)
+    {
+        foreach (var f in fills) if (f != null) UnityEngine.Object.Destroy(f);
+        fills.Clear();
+        if (fullbrightVolumeObj != null) UnityEngine.Object.Destroy(fullbrightVolumeObj);
+        fullbrightVolumeObj = null;
+        fullbrightIndirect = null;
+        RestoreCameraDisable(fullbrightCameras);
+        if (dimmedSun is { } ds && ds.Sun != null)
+        {
+            if (ds.Hd != null) ds.Hd.intensity = ds.WasHdIntensity;
+            ds.Sun.intensity = ds.WasIntensity;
+        }
+        dimmedSun = null;
+        if (fullbrightShadows && shadowsOff) ToggleShadows();
+        fullbrightShadows = false;
+        if (announce) DesignEditor.Instance?.Say("Fullbright off", 2);
+    }
+
+    /// True uniform shadowless fullbright: disables all shadows + SSAO/SSGI, balances directional sun glare,
+    /// boosts omnidirectional HDRP indirect diffuse ambient lighting, and surrounds the vehicle with 14 soft fill lights.
     internal static void ToggleFullbright() => Ui.Guard("Fullbright", () =>
     {
         fills.RemoveAll(f => f == null); // gone with a scene change
-        if (fills.Count > 0)
+        if (FullbrightOn)
         {
-            foreach (var f in fills) UnityEngine.Object.Destroy(f);
-            fills.Clear();
-            if (fullbrightShadows && shadowless.Count > 0) ToggleShadows();
-            fullbrightShadows = false;
-            DesignEditor.Instance?.Say("Fullbright off", 2);
+            DisableFullbright(announce: true);
             return;
         }
         var sun = Sun();
         if (sun == null) { DesignEditor.Instance?.Say("Fullbright: no sun light found in this scene.", 3); return; }
-        if (shadowless.Count == 0)
+        float baseSunLux = SunLux(sun);
+
+        if (!shadowsOff)
         {
             ToggleShadows();
             fullbrightShadows = true;
-            if (headlight != null) { UnityEngine.Object.Destroy(headlight); headlight = null; } // the fills light every side already
         }
-        // Point lights round the vehicle (the game's renderer draws only one directional light, the sun's).
+        fullbrightCameras = ApplyCameraDisable(FullbrightAoFields);
+
+        // Soften the directional sun to 15% so the sun-facing side doesn't blow out compared to the opposite side.
+        var sunHd = sun.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>();
+        dimmedSun = (sun, sun.intensity, sunHd, sunHd != null ? sunHd.intensity : sun.intensity);
+        if (sunHd != null) sunHd.intensity = dimmedSun.Value.WasHdIntensity * 0.15f;
+        else sun.intensity = dimmedSun.Value.WasIntensity * 0.15f;
+
+        // Global HDRP ambient boost so interiors, crevices, wheel wells, and undersides are evenly lit.
+        try
+        {
+            var volGo = new GameObject("Quality of Life fullbright volume");
+            var vol = volGo.AddComponent<UnityEngine.Rendering.Volume>();
+            vol.isGlobal = true;
+            vol.priority = 10000f;
+            var profile = ScriptableObject.CreateInstance<UnityEngine.Rendering.VolumeProfile>();
+            var ind = profile.Add<UnityEngine.Rendering.HighDefinition.IndirectLightingController>(true);
+            ind.indirectDiffuseLightingMultiplier.overrideState = true;
+            ind.indirectDiffuseLightingMultiplier.value = 1.8f + 4.2f * FillShare;
+            vol.profile = profile;
+            fullbrightVolumeObj = volGo;
+            fullbrightIndirect = ind;
+        }
+        catch (Exception ex) { Plugin.ModLog.LogWarning($"Fullbright ambient volume skipped: {ex.Message}"); }
+
+        // 14 shadowless point fill lights surrounding the vehicle for even diffuse lighting on every face.
         foreach (var dir in FillFrom)
         {
             var go = new GameObject("Quality of Life fill light");
             var light = go.AddComponent<Light>();
             light.type = LightType.Point;
-            light.color = sun.color;
-            light.useColorTemperature = sun.useColorTemperature;
-            light.colorTemperature = sun.colorTemperature;
+            light.color = Color.white;
             light.shadows = LightShadows.None;
             var hd = LikeTheSun(light, sun);
             hd.EnableShadows(false);
-            hd.affectSpecular = false; // 14 bright points shone off glossy plates as white glare
+            hd.affectSpecular = false; // avoid 14 white specular dots on glossy paint
             light.shadows = LightShadows.None;
             fills.Add(go);
         }
         fillsAt = -10;
         PlaceFills();
-        DesignEditor.Instance?.Say($"Fullbright on ({Keybinds.Shown("fullbright")} to turn off).", 3);
-        Plugin.ModLog.LogInfo($"Fullbright on: {fills.Count} point lights round the vehicle, {SunLux(sun) * FillShare:0} lux each on it ({FillShare:P0} of the sun); the renderer draws {MaxDirectional()} directional light(s), so none of those");
+        DesignEditor.Instance?.Say($"Fullbright on ({MathF.Round(FillShare * 100)}%, no shadows/AO; {Keybinds.Shown("fullbright")} to turn off).", 3);
+        Plugin.ModLog.LogInfo($"Fullbright on: {fills.Count} fill lights + ambient {1.8f + 4.2f * FillShare:0.0}x, sun dimmed 15% of {baseSunLux:0} lux, SSAO/SSGI/shadows off");
     });
 
     static float fillsAt = -10;
 
-    /// The fill lights round the vehicle, five times its size away (so each side is lit evenly), each as strong as it
-    /// takes to put the set share of the sun on the vehicle (candela = lux x distance squared). Again every 2 s: the
-    /// vehicle grows as it's built.
+    /// Positions the 14 fill lights evenly around the vehicle (3× radius + 4 m away) and scales candela = lux × d².
     static void PlaceFills()
     {
         fills.RemoveAll(f => f == null);
         if (fills.Count == 0 || Time.unscaledTime - fillsAt < 2) return;
         fillsAt = Time.unscaledTime;
-        var sun = Sun();
+        var sun = dimmedSun?.Sun ?? Sun();
         if (sun == null || VehicleBounds() is not { } box) return;
-        float radius = Math.Max(0.5f, box.extents.magnitude), distance = 5 * radius + 5;
+        float baseLux = dimmedSun?.WasHdIntensity ?? SunLux(sun);
+        float radius = Math.Max(0.5f, box.extents.magnitude), distance = 3f * radius + 4f;
+        float candela = baseLux * (0.2f + 0.65f * FillShare) * distance * distance;
         for (int i = 0; i < fills.Count && i < FillFrom.Length; i++)
         {
-            fills[i].transform.position = box.center - FillFrom[i] * distance; // it shines along FillFrom[i]
-            fills[i].GetComponent<Light>().range = 3 * (distance + radius);
-            fills[i].GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>()?.SetIntensity(SunLux(sun) * FillShare * distance * distance, UnityEngine.Rendering.LightUnit.Candela);
+            fills[i].transform.position = box.center - FillFrom[i] * distance;
+            fills[i].GetComponent<Light>().range = 4f * (distance + radius);
+            fills[i].GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>()?.SetIntensity(candela, UnityEngine.Rendering.LightUnit.Candela);
         }
     }
 
@@ -1480,9 +1554,8 @@ public static partial class MeshTools
         vehicleBoxAt = -1;
         vehicleBoxOwner = IntPtr.Zero;
         vehicleBox = default;
-        foreach (var fill in fills) if (fill != null) UnityEngine.Object.Destroy(fill);
-        fills.Clear(); fullbrightShadows = false;
-        if (shadowless.Count > 0) ToggleShadows();
+        if (FullbrightOn) DisableFullbright(announce: false);
+        if (shadowsOff) ToggleShadows();
         if (flashlight != null) UnityEngine.Object.Destroy(flashlight);
         flashlight = null; flashLight = null; flashHd = null;
         orbit = null;
