@@ -232,7 +232,169 @@ static class DrawingTests
         var widePlan = Drawing.PlanSheet(BoxExtents(123.45f, 10f, 50f), noMotion, 16384, 40_000_000, wideText);
         Check(widePlan != null && widePlan.DimLeft >= 50 + 12 + 10 + wideText + 16, "wide dimension label expands DimLeft cleanly");
 
-        Console.WriteLine("DRAWING_TESTS_OK: cube edges, hidden box, clip, steep walls, outline, clean part contours, suppressed seams/facets/noise, PNG, view budget, sheet layout");
+        // --- Edge Detection 2.0 Tests ---
+        TestAcuteMbtBeak();
+        TestGunBarrelHorizonAndBackplate();
+        TestSplitNormalGlacisCreaseAngle();
+        TestMicroRivetIslandSeparation();
+
+        Console.WriteLine("DRAWING_TESTS_OK: cube edges, hidden box, clip, steep walls, outline, clean part contours, suppressed seams/facets/noise, PNG, view budget, sheet layout, edge detection 2.0");
+    }
+
+    /// 140° acute MBT front beak nose (upper glacis tilted 70° back, lower glacis tilted 70° back -> 140° dihedral between normals!)
+    /// must draw solid in Front view in BOTH CleanContours and BuildCleanFeatureMaps (old MathF.Abs erased it!).
+    static void TestAcuteMbtBeak()
+    {
+        // Upper glacis: y = 0..0.4, z = 0.5 .. -0.6 (normal tilted +Y, +Z)
+        // Lower glacis: y = -0.4..0, z = -0.6 .. 0.5 (normal tilted -Y, +Z)
+        // At nose (y = 0, z = 0.5), angle between normals is ~140° (Dot ≈ -0.766).
+        var pts = new List<Vector3>
+        {
+            // Upper glacis (2 tris)
+            new(-0.8f, 0.0f,  0.5f), new( 0.8f, 0.0f,  0.5f), new( 0.8f, 0.4f, -0.6f), new(-0.8f, 0.4f, -0.6f),
+            // Lower glacis (2 tris)
+            new(-0.8f, -0.4f, -0.6f), new( 0.8f, -0.4f, -0.6f), new( 0.8f, 0.0f,  0.5f), new(-0.8f, 0.0f,  0.5f),
+        };
+        var tris = new List<int> { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+        var beak = Drawing.Weld(pts, tris);
+        var shapes = new[] { beak };
+        // Front view looking along -Z (from +Z toward origin)
+        var front = new Drawing.View(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, -Vector3.UnitZ, 120, 240, 160);
+        var depth = Drawing.Depths(shapes, front);
+
+        var cc = new bool[240 * 160];
+        Drawing.CleanContours(shapes, front, depth, cc);
+        // Nose sits at y = 80 (center row), x = 24..216
+        int noseHitsCC = Enumerable.Range(40, 160).Count(x => cc[79 * 240 + x] || cc[80 * 240 + x] || cc[81 * 240 + x]);
+        Check(noseHitsCC >= 150, $"140° acute MBT front beak must draw solid in CleanContours (got {noseHitsCC}/160 px)");
+
+        var solidOut = new bool[240 * 160];
+        var feat = Drawing.BuildCleanFeatureMaps(shapes, front, depth, solidOut);
+        int noseHitsFeat = Enumerable.Range(40, 160).Count(x =>
+            feat.CreaseAngleDeg[79 * 240 + x] >= 120 || feat.CreaseAngleDeg[80 * 240 + x] >= 120 || feat.CreaseAngleDeg[81 * 240 + x] >= 120);
+        Check(noseHitsFeat >= 150, $"140° acute MBT front beak must record >=120° crease in BuildCleanFeatureMaps (got {noseHitsFeat}/160 px)");
+    }
+
+    /// 24-sided 130 mm (R = 0.065 m) smooth-normal gun barrel cylinder at 180 px/m draws continuous top & bottom
+    /// horizon silhouettes with zero self-occlusion and zero internal facet ribs, including 0.3 m in front of a same-group backplate.
+    static void TestGunBarrelHorizonAndBackplate()
+    {
+        const int segs = 24;
+        const float r = 0.065f;
+        const float x0 = -0.6f, x1 = 0.6f;
+        var pts = new List<Vector3>();
+        var norms = new List<Vector3>();
+        var tris = new List<int>();
+        for (int i = 0; i < segs; i++)
+        {
+            float a0 = i * (2f * MathF.PI / segs);
+            float a1 = (i + 1) * (2f * MathF.PI / segs);
+            var n0 = new Vector3(0f, MathF.Sin(a0), MathF.Cos(a0));
+            var n1 = new Vector3(0f, MathF.Sin(a1), MathF.Cos(a1));
+            int b = pts.Count;
+            pts.Add(new Vector3(x0, r * n0.Y, r * n0.Z)); norms.Add(n0);
+            pts.Add(new Vector3(x1, r * n0.Y, r * n0.Z)); norms.Add(n0);
+            pts.Add(new Vector3(x1, r * n1.Y, r * n1.Z)); norms.Add(n1);
+            pts.Add(new Vector3(x0, r * n1.Y, r * n1.Z)); norms.Add(n1);
+            tris.AddRange(new[] { b, b + 1, b + 2, b, b + 2, b + 3 });
+        }
+        var barrel = Drawing.Weld(pts, tris, norms);
+        barrel.ContourGroup = 42;
+
+        // Same-ContourGroup flat backplate 0.30 m behind the barrel (at z = -0.30)
+        var bpPts = new List<Vector3>
+        {
+            new(-0.8f, -0.3f, -0.30f), new(0.8f, -0.3f, -0.30f), new(0.8f, 0.3f, -0.30f), new(-0.8f, 0.3f, -0.30f),
+        };
+        var bpNorms = Enumerable.Repeat(Vector3.UnitZ, 4).ToList();
+        var backplate = Drawing.Weld(bpPts, new[] { 0, 1, 2, 0, 2, 3 }, bpNorms);
+        backplate.ContourGroup = 42;
+
+        var shapes = new[] { barrel, backplate };
+        var sideView = new Drawing.View(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, -Vector3.UnitZ, 180, 320, 160);
+        var depth = Drawing.Depths(shapes, sideView);
+        var solidOut = new bool[320 * 160];
+        var feat = Drawing.BuildCleanFeatureMaps(shapes, sideView, depth, solidOut);
+
+        // Barrel runs horizontally across x = 52..268 (centered at x=160), top horizon at y = 80 + 0.065*180 ≈ 91.7, bottom at y ≈ 68.3.
+        int topHits = 0, botHits = 0, midRibHits = 0;
+        for (int x = 65; x <= 255; x++)
+        {
+            bool top = Enumerable.Range(90, 4).Any(y => feat.PrimaryMask[y * 320 + x]);
+            bool bot = Enumerable.Range(67, 4).Any(y => feat.PrimaryMask[y * 320 + x]);
+            if (top) topHits++;
+            if (bot) botHits++;
+            // Center interior of barrel (y = 78..82) must have ZERO hard facet ribs (CreaseAngleDeg == 0) because barrel has smooth vertex normals!
+            for (int y = 78; y <= 82; y++)
+                if (feat.CreaseAngleDeg[y * 320 + x] >= 18) midRibHits++;
+        }
+        Check(topHits >= 185 && botHits >= 185, $"130 mm barrel top & bottom horizon silhouettes must be continuous (top={topHits}/191, bot={botHits}/191)");
+        Check(midRibHits == 0, $"smooth 24-sided barrel must produce 0 internal facet ribs >= 18° (got {midRibHits})");
+    }
+
+    /// 20° split-normal glacis plate records CreaseAngleDeg ≈ 20 (>= 18, < 25).
+    static void TestSplitNormalGlacisCreaseAngle()
+    {
+        float rad = 20f * MathF.PI / 180f;
+        // Plate A: horizontal at y = 0, z = 0..0.5, normal = (0, 0, 1) (viewed from +Z -> flat facing camera)
+        // Plate B: tilted 20° back from y = 0..0.5, normal = (0, -sin20, cos20)
+        var nA = Vector3.UnitZ;
+        var nB = new Vector3(0f, -MathF.Sin(rad), MathF.Cos(rad));
+        var pts = new List<Vector3>
+        {
+            new(-0.5f, -0.5f, 0f), new(0.5f, -0.5f, 0f), new(0.5f, 0f, 0f), new(-0.5f, 0f, 0f),
+            new(-0.5f,  0f,   0f), new(0.5f,  0f,   0f), new(0.5f, 0.5f * MathF.Cos(rad), -0.5f * MathF.Sin(rad)), new(-0.5f, 0.5f * MathF.Cos(rad), -0.5f * MathF.Sin(rad)),
+        };
+        var norms = new List<Vector3> { nA, nA, nA, nA, nB, nB, nB, nB };
+        var tris = new List<int> { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+        var glacis = Drawing.Weld(pts, tris, norms);
+
+        var view = new Drawing.View(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, -Vector3.UnitZ, 120, 180, 180);
+        var depth = Drawing.Depths(new[] { glacis }, view);
+        var feat = Drawing.BuildCleanFeatureMaps(new[] { glacis }, view, depth, new bool[180 * 180]);
+
+        // Crease sits along y = 90, x = 35..145.
+        var vals = Enumerable.Range(45, 90)
+            .Select(x => Math.Max(feat.CreaseAngleDeg[89 * 180 + x], Math.Max(feat.CreaseAngleDeg[90 * 180 + x], feat.CreaseAngleDeg[91 * 180 + x])))
+            .Where(v => v > 0).ToList();
+        Check(vals.Count >= 80, $"20° split-normal glacis crease must be detected along seam (got {vals.Count}/90 px)");
+        Check(vals.All(v => v >= 18 && v < 25), $"20° glacis crease must record CreaseAngleDeg in [18..24], got min={vals.Min()}, max={vals.Max()}");
+    }
+
+    /// Combined hull + 30 mm disconnected rivet island tags FaceIsMicroDetail = true on the rivet only,
+    /// keeps the hull crease unbroken in structDepth (includeMicroDetails: false), and puts the rivet in MicroDetailMask.
+    static void TestMicroRivetIslandSeparation()
+    {
+        var (hp, ht) = Box(Vector3.Zero, 1.0f);
+        int hullTris = ht.Count / 3;
+        // Add a 30 mm rivet cube sitting right on the hull's front-top crease at (0, 0.505, 0.505)
+        var (rp, rt) = Box(new Vector3(0f, 0.505f, 0.505f), 0.03f);
+        int baseIdx = hp.Count;
+        hp.AddRange(rp);
+        ht.AddRange(rt.Select(i => i + baseIdx));
+
+        var combined = Drawing.Weld(hp, ht, vertexNormals: null, detectMicroIslands: true);
+        Check(combined.FaceIsMicroDetail.Length == combined.N.Length, "FaceIsMicroDetail populated");
+        for (int f = 0; f < hullTris; f++)
+            Check(!combined.FaceIsMicroDetail[f], $"hull face {f} must NOT be marked micro-detail");
+        for (int f = hullTris; f < combined.N.Length; f++)
+            Check(combined.FaceIsMicroDetail[f], $"30 mm rivet face {f} must be marked micro-detail");
+
+        // View from front-top diagonal looking at the hull crease where the rivet sits
+        var look = Vector3.Normalize(new Vector3(0f, -0.5f, -0.866f));
+        var up = Vector3.Normalize(Vector3.Cross(look, Vector3.UnitX));
+        var view = new Drawing.View(Vector3.Zero, Vector3.UnitX, up, look, 140, 220, 220);
+        var structDepth = Drawing.Depths(new[] { combined }, view, includeMicroDetails: false);
+        var feat = Drawing.BuildCleanFeatureMaps(new[] { combined }, view, structDepth, new bool[220 * 220]);
+
+        // Rivet must NOT appear in structDepth (no occlusion hole in hull), and MUST appear in MicroDetailMask!
+        Check(feat.MicroDetailMask.Count(b => b) >= 4, $"front-visible 30 mm rivet must populate MicroDetailMask (got {feat.MicroDetailMask.Count(b => b)} px)");
+        // Hull's top-front horizontal crease runs straight across x = 45..175 at the projected y of (0, 0.5, 0.5)
+        var pCrease = view.Project(new Vector3(0f, 0.5f, 0.5f));
+        int cy = (int)MathF.Round(pCrease.Y);
+        int cx = (int)MathF.Round(pCrease.X);
+        bool creaseAtRivet = Enumerable.Range(cy - 1, 3).Any(y => feat.CreaseAngleDeg[y * 220 + cx] >= 80);
+        Check(creaseAtRivet, "hull crease directly behind 30 mm rivet must remain unbroken in structDepth");
     }
 
     static int FindChunk(byte[] png, string type, out int length)

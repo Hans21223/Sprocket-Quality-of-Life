@@ -53,6 +53,11 @@ internal static class PanelSections
         Try("Speed (engine)", () => sections.Add(new("Speed & acceleration", EngineEditor.Type == null ? throw new TypeLoadException($"{EngineEditor.Name} isn't in the game")
             : EngineEditor.Is, (e, p) => { if (EngineEditor.Is(e)) GearSpeeds.InEngine(new EngineEditorBase(e.Pointer), p); })));
         Try("Own paint", () => Add<PlateStructureEditor>("Own paint", PartPaint.Draw));
+        Try("Own paint (cannon)", () => Add<CannonEditor>("Own paint", (e, p) => PartPaint.DrawQuickStrip(e.Component?.VehicleObject, p, e.RequestRedraw)));
+        Try("Own paint (ring)", () => Add<TurretRingEditor>("Own paint", (e, p) => PartPaint.DrawQuickStrip(e.Component?.VehicleObject, p, e.RequestRedraw)));
+        Try("Own paint (track)", () => Add<TrackEditor>("Own paint", (e, p) => PartPaint.DrawQuickStrip(e.Component?.VehicleObject, p, e.RequestRedraw)));
+        Try("Fitted cutter (cannon)", () => Add<CannonEditor>("Fitted cutter", (e, p) => ShapeTools.DrawFittedCutterStrip(e.Component?.VehicleObject, p)));
+        Try("Fitted cutter (ring)", () => Add<TurretRingEditor>("Fitted cutter", (e, p) => ShapeTools.DrawFittedCutterStrip(e.Component?.VehicleObject, p)));
         Try("Drawing sheet (structure)", () => Add<PlateStructureEditor>("Drawing sheet", DrawingSettings.Structure));
         Try("Drawing sheet (ring)", () => Add<TurretRingEditor>("Drawing sheet", DrawingSettings.Ring));
         Try("Drawing sheet (cannon)", () => Add<CannonEditor>("Drawing sheet", DrawingSettings.Cannon));
@@ -65,6 +70,11 @@ internal static class PanelSections
     /// Every QoL section of this part editor, drawn into `panel`.
     internal static void Draw(Il2CppObjectBase editor, Panel panel)
     {
+        if (Plugin.InspectorLayout?.Value != "Classic" && editor.TryCast<PlateStructureEditor>() is { } structure)
+        {
+            InspectorWorkspace.DrawStructure(structure, panel);
+            return;
+        }
         foreach (var s in sections) s.Draw(editor, panel);
     }
 

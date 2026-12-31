@@ -46,18 +46,102 @@ internal static class DrawingSheet
     static bool busy;
     internal static bool Capturing => busy;
 
+    internal static string PhotosDirectory()
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "Sprocket", "Photos");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    internal static DrawingStudioSettings CurrentSettings()
+    {
+        bool noWire = Plugin.DrawingNoWireframe?.Value ?? false;
+        bool clean = Plugin.DrawingColourOutline?.Value ?? true;
+        var lineMode = noWire ? DrawingLineMode.None : clean ? DrawingLineMode.CleanOutlines : DrawingLineMode.FullWireframe;
+        Enum.TryParse(Plugin.DrawingPaperTone?.Value ?? "White", true, out DrawingPaperTone tone);
+        bool gridOn = Plugin.DrawingGrid?.Value ?? false;
+        var gridMode = !gridOn
+            ? DrawingGridMode.Off
+            : string.Equals(Plugin.DrawingGridMode?.Value, "Over", StringComparison.OrdinalIgnoreCase)
+                ? DrawingGridMode.Over
+                : DrawingGridMode.Behind;
+        return new DrawingStudioSettings(
+            LineMode: lineMode,
+            LineStrength: Math.Clamp(Plugin.DrawingIntensity?.Value ?? 100f, 0f, 100f),
+            LineDarkness: Math.Clamp(Plugin.DrawingLineDarkness?.Value ?? 80f, 0f, 100f),
+            SeeThroughSilhouette: Plugin.DrawingSeeThroughOutline?.Value ?? true,
+            SeeThroughMix: Math.Clamp(Plugin.DrawingSeeThroughMix?.Value ?? 50f, 0f, 100f),
+            PaperTone: tone,
+            Brightness: Math.Clamp(Plugin.DrawingBrightness?.Value ?? 0f, -50f, 50f),
+            Contrast: Math.Clamp(Plugin.DrawingContrast?.Value ?? 0f, -50f, 50f),
+            Saturation: Math.Clamp(Plugin.DrawingSaturation?.Value ?? 0f, -100f, 50f),
+            Warmth: Math.Clamp(Plugin.DrawingWarmth?.Value ?? 0f, 0f, 100f),
+            PaperGrain: Math.Clamp(Plugin.DrawingPaperGrain?.Value ?? 0f, 0f, 100f),
+            BlueprintGrid: gridOn,
+            GridStrength: Math.Clamp(Plugin.DrawingGridIntensity?.Value ?? 20f, 0f, 100f),
+            ShowElevation: Plugin.DrawingElevation?.Value ?? false,
+            ShowTraverse: Plugin.DrawingTraverse?.Value ?? false,
+            ShowTurretRotation: Plugin.DrawingTurretTraverse?.Value ?? false,
+            CustomBgHex: Plugin.DrawingBgColor?.Value ?? "#FFFFFF",
+            GridDarkness: Math.Clamp(Plugin.DrawingGridDarkness?.Value ?? 50f, 0f, 100f),
+            LineThickness: Math.Clamp(Plugin.DrawingLineThickness?.Value ?? 3f, 1f, 4f),
+            CreaseAngleDeg: Math.Clamp(Plugin.DrawingCreaseAngle?.Value ?? 18f, 5f, 60f),
+            ShowRivets: Plugin.DrawingShowRivets?.Value ?? false,
+            GridMode: gridMode);
+    }
+
+    internal static void SaveSettings(DrawingStudioSettings s, DrawingStylePreset preset)
+    {
+        if (Plugin.DrawingNoWireframe != null) Plugin.DrawingNoWireframe.Value = s.LineMode == DrawingLineMode.None;
+        if (Plugin.DrawingColourOutline != null) Plugin.DrawingColourOutline.Value = s.LineMode == DrawingLineMode.CleanOutlines;
+        if (Plugin.DrawingIntensity != null) Plugin.DrawingIntensity.Value = MathF.Round(s.LineStrength);
+        if (Plugin.DrawingLineDarkness != null) Plugin.DrawingLineDarkness.Value = MathF.Round(s.LineDarkness);
+        if (Plugin.DrawingSeeThroughOutline != null) Plugin.DrawingSeeThroughOutline.Value = s.SeeThroughSilhouette;
+        if (Plugin.DrawingSeeThroughMix != null) Plugin.DrawingSeeThroughMix.Value = MathF.Round(s.SeeThroughMix);
+        if (Plugin.DrawingPaperTone != null) Plugin.DrawingPaperTone.Value = s.PaperTone.ToString();
+        if (Plugin.DrawingBgColor != null) Plugin.DrawingBgColor.Value = s.CustomBgHex;
+        if (Plugin.DrawingStylePreset != null) Plugin.DrawingStylePreset.Value = preset.ToString();
+        if (Plugin.DrawingBrightness != null) Plugin.DrawingBrightness.Value = MathF.Round(s.Brightness);
+        if (Plugin.DrawingContrast != null) Plugin.DrawingContrast.Value = MathF.Round(s.Contrast);
+        if (Plugin.DrawingSaturation != null) Plugin.DrawingSaturation.Value = MathF.Round(s.Saturation);
+        if (Plugin.DrawingWarmth != null) Plugin.DrawingWarmth.Value = MathF.Round(s.Warmth);
+        if (Plugin.DrawingPaperGrain != null) Plugin.DrawingPaperGrain.Value = MathF.Round(s.PaperGrain);
+        var effGrid = s.EffectiveGridMode;
+        if (Plugin.DrawingGrid != null) Plugin.DrawingGrid.Value = effGrid != DrawingGridMode.Off;
+        if (Plugin.DrawingGridMode != null && effGrid != DrawingGridMode.Off)
+            Plugin.DrawingGridMode.Value = effGrid == DrawingGridMode.Over ? "Over" : "Behind";
+        if (Plugin.DrawingGridIntensity != null) Plugin.DrawingGridIntensity.Value = MathF.Round(s.GridStrength);
+        if (Plugin.DrawingGridDarkness != null) Plugin.DrawingGridDarkness.Value = MathF.Round(s.GridDarkness);
+        if (Plugin.DrawingLineThickness != null) Plugin.DrawingLineThickness.Value = MathF.Round(Math.Clamp(s.LineThickness, 1f, 4f));
+        if (Plugin.DrawingCreaseAngle != null) Plugin.DrawingCreaseAngle.Value = MathF.Round(Math.Clamp(s.CreaseAngleDeg, 5f, 60f));
+        if (Plugin.DrawingShowRivets != null) Plugin.DrawingShowRivets.Value = s.ShowRivets;
+        if (Plugin.DrawingElevation != null) Plugin.DrawingElevation.Value = s.ShowElevation;
+        if (Plugin.DrawingTraverse != null) Plugin.DrawingTraverse.Value = s.ShowTraverse;
+        if (Plugin.DrawingTurretTraverse != null) Plugin.DrawingTurretTraverse.Value = s.ShowTurretRotation;
+    }
+
+    internal static bool CaptureForStudio(Action<CapturedSheet?> onDone)
+    {
+        if (busy || PhotoShot.Capturing) return false;
+        if (DesignEditor.Instance is not { } editor || !editor.IsReady || editor.IsBusy || editor.Core?.Editor?.OperationInProgress == true) return false;
+        busy = true;
+        try { editor.StartCoroutine(Run(onDone).WrapToIl2Cpp()); return true; }
+        catch { busy = false; NoHover.On = false; throw; }
+    }
+
     internal static void Update()
     {
         if (busy || PhotoShot.Capturing || !Keybinds.Pressed("drawing") || MeshTools.Typing()) return;
         if (DesignEditor.Instance is not { } editor || !editor.IsReady || editor.IsBusy || editor.Core?.Editor?.OperationInProgress == true) return;
         busy = true;
-        try { editor.StartCoroutine(Run().WrapToIl2Cpp()); }
+        try { editor.StartCoroutine(Run(null).WrapToIl2Cpp()); }
         catch { busy = false; NoHover.On = false; throw; }
     }
 
-    static System.Collections.IEnumerator Run()
+    static System.Collections.IEnumerator Run(Action<CapturedSheet?>? studioCallback)
     {
         Sheet? sheet = null;
+        CapturedSheet? captured = null;
         // The vehicle it started on: after every wait it must still be in the editor, or the capture stops (and puts
         // everything back) rather than mix in another vehicle's parts.
         int session = DesignEditor.Instance?.Session ?? -1;
@@ -74,7 +158,7 @@ internal static class DrawingSheet
             NoHover.On = true;
             for (int f = 0; f < 3; f++) yield return null;
             if (!Same()) yield break;
-            sheet = Sheet.Begin();
+            sheet = Sheet.Begin(forStudio: studioCallback != null);
             if (sheet == null) yield break;
             // The views, then again with the armour off for the see-through sheet.
             foreach (bool inside in new[] { false, true })
@@ -91,13 +175,16 @@ internal static class DrawingSheet
             DesignEditor.Instance?.Say("Drawing sheet: drawing lines...", 10);
             yield return null; // the message shows before the work (a second or two)
             if (!Same()) yield break;
-            sheet.Finish();
+            captured = sheet.BuildCaptured(forStudio: studioCallback != null);
+            if (studioCallback == null && captured != null)
+                captured.Export(CurrentSettings(), singleTab: null, includeBlueprint: Plugin.DrawingBlue?.Value ?? false);
         }
         finally
         {
             sheet?.End();
             NoHover.On = false;
             busy = false;
+            studioCallback?.Invoke(captured);
         }
     }
 
@@ -123,7 +210,9 @@ internal static class DrawingSheet
         readonly float gridStrength = DrawingOptions.Strength(Plugin.DrawingGridIntensity?.Value ?? 20);
         readonly bool turretTraverse = Plugin.DrawingTurretTraverse?.Value ?? false;
         readonly GunAnnotationPreferences gunLimits = new(Plugin.DrawingHiddenGunLimits?.Value);
-        readonly List<DrawingOptions.Ghost> motion = new();
+        readonly List<DrawingOptions.Ghost> elevMotion = new();
+        readonly List<DrawingOptions.Ghost> travMotion = new();
+        readonly List<DrawingOptions.Ghost> turretMotion = new();
         readonly Dictionary<int, (Drawing.Shape[] Shapes, N.Vector3 Tip)> barrels = new();
         Bounds box;
         Bounds frame;
@@ -157,19 +246,19 @@ internal static class DrawingSheet
 
         static N.Vector3 V(Vector3 v) => new(v.x, v.y, v.z);
 
-        internal static Sheet? Begin()
+        internal static Sheet? Begin(bool forStudio = false)
         {
             var sheet = new Sheet();
             try
             {
-                if (sheet.Setup()) return sheet;
+                if (sheet.Setup(forStudio)) return sheet;
                 sheet.End();
                 return null;
             }
             catch (Exception ex) { Fail("could not start", ex); sheet.End(); return null; }
         }
 
-        bool Setup()
+        bool Setup(bool forStudio)
         {
             var main = Camera.main;
             // Only the vehicle, lit evenly: its own layers (no sky or the editor's handles), everything else hidden.
@@ -191,22 +280,27 @@ internal static class DrawingSheet
             box = b;
             frame = box;
             for (int i = 0; i < Views.Length; i++) viewFrames[i] = box;
-            if (elevation || traverse) ReadGunMotion();
-            if (turretTraverse) ReadTurretMotion();
+            if (forStudio || elevation || traverse) ReadGunMotion(forStudio || elevation, forStudio || traverse);
+            if (forStudio || turretTraverse) ReadTurretMotion();
             var viewHasMotion = new bool[Views.Length];
-            foreach (var ghost in motion)
+            // In Studio mode, keep view bounds and px/m scale strictly tight to the vehicle itself
+            // so pre-capturing 360° turret/gun sweeps for instant toggles never shrinks the sheet scale.
+            if (!forStudio)
             {
-                if ((uint)ghost.View >= Views.Length) continue;
-                viewHasMotion[ghost.View] = true;
-                var vf = viewFrames[ghost.View];
-                foreach (var p in ghost.Shapes.SelectMany(s => s.P).Concat(ghost.Arc).Append(ghost.Pivot).Append(ghost.Tip))
+                foreach (var ghost in elevMotion.Concat(travMotion).Concat(turretMotion))
                 {
-                    if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
-                    var wp = new Vector3(p.X, p.Y, p.Z);
-                    frame.Encapsulate(wp);
-                    vf.Encapsulate(wp);
+                    if ((uint)ghost.View >= Views.Length) continue;
+                    viewHasMotion[ghost.View] = true;
+                    var vf = viewFrames[ghost.View];
+                    foreach (var p in ghost.Shapes.SelectMany(s => s.P).Concat(ghost.Arc).Append(ghost.Pivot).Append(ghost.Tip))
+                    {
+                        if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
+                        var wp = new Vector3(p.X, p.Y, p.Z);
+                        frame.Encapsulate(wp);
+                        vf.Encapsulate(wp);
+                    }
+                    viewFrames[ghost.View] = vf;
                 }
-                viewFrames[ghost.View] = vf;
             }
             var size = box.size;
 
@@ -319,8 +413,8 @@ internal static class DrawingSheet
                 hd.CopyTo(own);
                 own.clearColorMode = HDAdditionalCameraData.ClearColorMode.Color;
                 own.backgroundColorHDR = Behind;
-                // Not temporal: each view is still, but the camera jumps between them.
-                own.antialiasing = HDAdditionalCameraData.AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+                // No AA on the capture camera: keeps outer silhouette pixels crisp instead of blending with the magenta backdrop.
+                own.antialiasing = HDAdditionalCameraData.AntialiasingMode.None;
                 // No reflections: seen from above, the paint mirrored the sky and the map's grass round the editor.
                 own.customRenderingSettings = true;
                 var overrides = own.renderingPathCustomFrameSettingsOverrideMask;
@@ -445,33 +539,46 @@ internal static class DrawingSheet
             }
         }
 
-        /// The lines of every view, all three sheets put together and saved.
-        internal void Finish()
+        /// Builds a reusable CapturedSheet (full-res + downscaled realtime preview) for both F9 export and Drawing Studio.
+        internal CapturedSheet? BuildCaptured(bool forStudio)
         {
             try
             {
                 var shapes = Shapes(out int unreadable);
                 var ink = new bool[Views.Length][];
                 var outlines = new bool[Views.Length][];
-                var cleanOutlines = new bool[Views.Length][];
+                var primaryOutlines = new bool[Views.Length][];
+                var creaseAngles = new byte[Views.Length][];
+                var fineTread = new bool[Views.Length][];
+                var microDetails = new bool[Views.Length][];
                 for (int i = 0; i < Views.Length; i++)
                 {
                     var v = views[i];
                     ink[i] = new bool[v.Width * v.Height];
-                    var depth = Drawing.Depths(shapes, v);
+                    var structDepth = Drawing.Depths(shapes, v, includeMicroDetails: false);
                     // Every shape read: the vehicle is only where they are (unread ones are only in the picture).
-                    if (unreadable == 0) { Drawing.Clip(solid[i], depth.Z, v.Width, v.Height, 3); Drawing.Clip(insideSolid[i], depth.Z, v.Width, v.Height, 3); }
-                    Drawing.Lines(shapes, v, depth, ink[i]);
+                    if (unreadable == 0) { Drawing.Clip(solid[i], structDepth.Z, v.Width, v.Height, 3); Drawing.Clip(insideSolid[i], structDepth.Z, v.Width, v.Height, 3); }
+                    Drawing.Lines(shapes, v, structDepth, ink[i]);
                     // Keep the silhouette separate: mesh creases must not bleed into the see-through overlay.
                     outlines[i] = new bool[v.Width * v.Height];
                     Drawing.Outline(solid[i], v.Width, v.Height, outlines[i]);
-                    cleanOutlines[i] = (bool[])outlines[i].Clone();
-                    if (colourOutline) Drawing.CleanContours(shapes, v, depth, cleanOutlines[i]);
+                    if (forStudio || colourOutline)
+                    {
+                        var feat = Drawing.BuildCleanFeatureMaps(shapes, v, structDepth, outlines[i]);
+                        primaryOutlines[i] = feat.PrimaryMask;
+                        creaseAngles[i] = feat.CreaseAngleDeg;
+                        fineTread[i] = feat.FineTreadMask;
+                        microDetails[i] = feat.MicroDetailMask;
+                    }
+                    else
+                    {
+                        primaryOutlines[i] = (bool[])outlines[i].Clone();
+                        creaseAngles[i] = new byte[v.Width * v.Height];
+                        fineTread[i] = new bool[v.Width * v.Height];
+                        microDetails[i] = new bool[v.Width * v.Height];
+                    }
                     for (int p = 0; p < ink[i].Length; p++) ink[i][p] |= outlines[i][p];
                 }
-                // Top row: from above, then the front; below: the side, then the back (their bottoms level: the ground).
-                // Left of the views and under them, room for the dimensions; over each, its name; under them the ruler,
-                // and at the bottom the vehicle's name, guns and description.
                 int left = Math.Max(views[0].Width, views[2].Width), right = Math.Max(views[1].Width, views[3].Width);
                 int low = Math.Max(views[2].Height, views[3].Height), high = Math.Max(views[0].Height, views[1].Height);
                 int xLeft = Margin + dimLeft, xRight = xLeft + left + Gap;
@@ -487,64 +594,51 @@ internal static class DrawingSheet
                     (xLeft + (left - views[2].Width) / 2, yLow),
                     (xRight + (right - views[3].Width) / 2, yLow),
                 };
-                var lines = new byte[w * h * 3];
-                var painted = new byte[w * h * 3];
-                var seeThrough = new byte[w * h * 3];
-                Array.Fill(lines, (byte)255);
-                Array.Fill(painted, (byte)255);
-                Array.Fill(seeThrough, (byte)255);
-                for (int i = 0; i < Views.Length; i++)
-                {
-                    var v = views[i];
-                    for (int y = 0; y < v.Height; y++)
-                        for (int x = 0; x < v.Width; x++)
-                        {
-                            int p = y * v.Width + x, q = ((at[i].Y + y) * w + at[i].X + x) * 3;
-                            // Same lines as the colour sheet: the triangle seams of flat plates stay off this one too.
-                            if (colourOutline ? cleanOutlines[i][p] : ink[i][p]) DrawingOptions.Ink(lines, q, 0, intensity);
-                            bool shell = solid[i][p], core = insideSolid[i][p];
-                            for (int c = 0; c < 3; c++)
-                            {
-                                int paint = shell ? colour[i][p * 3 + c] : 255, under = core ? insideColour[i][p * 3 + c] : 255;
-                                painted[q + c] = (byte)paint;
-                                // Half the paint, half what's inside (white where there's nothing): the armour as glass.
-                                seeThrough[q + c] = (byte)((paint + under) / 2);
-                            }
-                            if (!noWireframe)
-                            {
-                                if (colourOutline ? cleanOutlines[i][p] : ink[i][p]) DrawingOptions.Ink(painted, q, colourOutline ? (byte)65 : (byte)30, intensity);
-                                if (seeThroughOutline ? outlines[i][p] : ink[i][p]) DrawingOptions.Ink(seeThrough, q, 30, intensity);
-                            }
-                        }
-                }
-                DrawingOptions.DrawMotion(motion, new[] { lines, painted, seeThrough }, views, w, h, at);
-                foreach (var sheet in new[] { lines, painted, seeThrough }) Annotate(sheet, w, h, at, xLeft, yLow, yHigh, low, high);
-                // The title block, from its top down, over a rule the width of the views.
+
+                // Pre-render base vector annotations (dimensions, view labels, ruler, title block) once,
+                // and each toggleable motion overlay (elevation, traverse, turret) as its own instant layer.
+                var overlayRgb = new byte[w * h * 3];
+                Array.Fill(overlayRgb, (byte)255);
+                Annotate(overlayRgb, w, h, at, xLeft, yLow, yHigh, low, high);
                 if (blockHigh > 0)
-                    foreach (var sheet in new[] { lines, painted, seeThrough })
-                    {
-                        Drawing.Box(sheet, w, h, xLeft, Margin + blockHigh + BlockGap / 2, xRight + right, Margin + blockHigh + BlockGap / 2 + 1, 0);
-                        int top = Margin + blockHigh - 1;
-                        foreach (var (x, yOffset, words) in block.Items)
-                            Drawing.Stamp(sheet, w, h, x, top - yOffset, words, 0);
-                    }
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "Sprocket", "Photos");
-                Directory.CreateDirectory(dir);
-                string vName = !string.IsNullOrWhiteSpace(block.VehicleName) 
-                    ? block.VehicleName 
+                {
+                    Drawing.Box(overlayRgb, w, h, xLeft, Margin + blockHigh + BlockGap / 2, xRight + right, Margin + blockHigh + BlockGap / 2 + 1, 0);
+                    int top = Margin + blockHigh - 1;
+                    foreach (var (x, yOffset, words) in block.Items)
+                        Drawing.Stamp(overlayRgb, w, h, x, top - yOffset, words, 0);
+                }
+                var overlayInk = new byte[w * h];
+                for (int p = 0; p < overlayInk.Length; p++) overlayInk[p] = overlayRgb[p * 3];
+
+                byte[]? RenderMotionLayer(IReadOnlyList<DrawingOptions.Ghost> layer)
+                {
+                    if (layer.Count == 0) return null;
+                    Array.Fill(overlayRgb, (byte)255);
+                    DrawingOptions.DrawMotion(layer, new[] { overlayRgb }, views, w, h, at);
+                    var mask = new byte[w * h];
+                    for (int p = 0; p < mask.Length; p++) mask[p] = overlayRgb[p * 3];
+                    return mask;
+                }
+                var elevInk = RenderMotionLayer(elevMotion);
+                var travInk = RenderMotionLayer(travMotion);
+                var turretInk = RenderMotionLayer(turretMotion);
+
+                string vName = !string.IsNullOrWhiteSpace(block.VehicleName)
+                    ? block.VehicleName
                     : ResolveVehicleName(DesignEditor.Instance?.AllComponents(), null);
                 string safeName = string.Join("_", (vName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
                 if (string.IsNullOrWhiteSpace(safeName)) safeName = "Sprocket drawing";
-                var name = Path.Combine(dir, safeName);
-                Drawing.SavePng(name + ".png", w, h, lines);
-                Drawing.SavePng(name + " (colour).png", w, h, painted);
-                Drawing.SavePng(name + " (see-through).png", w, h, seeThrough);
-                if (blue) Drawing.SavePng(name + " (blueprint).png", w, h,
-                    DrawingOptions.Blueprint(lines, w, h, grid ? Math.Max(1, (int)MathF.Round(scale / 4)) : 0, gridStrength));
-                Plugin.ModLog.LogInfo($"QOL_DRAWING saved {name}.png, (colour) and (see-through), {w}x{h}: {shapes.Count} shapes drawn, {unreadable} meshes the game keeps unreadable (outlined only); lines={(colourOutline ? "outline" : "wireframe")}, overlays: colour={(noWireframe ? "none" : colourOutline ? "outline" : "wireframe")}, see-through={(noWireframe ? "none" : seeThroughOutline ? "outline" : "wireframe")}; intensity={intensity:P0}, gun limits={motion.Count}, blue blueprint={blue}");
-                DesignEditor.Instance?.Say($"Drawing sheet saved ({(blue ? "lines, colour, see-through, blueprint" : "lines, colour, see-through")}): {name}.png", 8);
+
+                var viewSizes = views.Select(v => (v.Width, v.Height)).ToArray();
+                int totalMotion = elevMotion.Count + travMotion.Count + turretMotion.Count;
+                return new CapturedSheet(
+                    safeName, w, h, scale, shapes.Count, unreadable, totalMotion,
+                    viewSizes, at, colour, solid, insideColour, insideSolid, ink, outlines,
+                    primaryOutlines, creaseAngles, fineTread, microDetails,
+                    overlayInk, elevInk, travInk, turretInk,
+                    buildPreview: forStudio);
             }
-            catch (Exception ex) { Fail("could not build the sheet", ex); }
+            catch (Exception ex) { Fail("could not build the sheet", ex); return null; }
         }
 
         static void Set(byte[] rgb, int q, byte grey) { rgb[q] = grey; rgb[q + 1] = grey; rgb[q + 2] = grey; }
@@ -840,18 +934,18 @@ internal static class DrawingSheet
             Drawing.Dimension(rgb, w, h, front.x, yHigh - 50, front.x + Px(size.x), yHigh - 50, M(size.x), Letter, 0);
             // The ruler.
             int x0 = xLeft, y0 = bottom + 50;
-            Drawing.Box(rgb, w, h, x0, y0, x0 + Px(1), y0 + 2, 0);
+            Drawing.Box(rgb, w, h, x0, y0 - 1, x0 + Px(1), y0 + 2, 0);
             for (int k = 0; k <= 10; k++)
             {
                 int x = x0 + (int)MathF.Round(k * scale / 10);
-                Drawing.Box(rgb, w, h, x, y0, x + 1, y0 + (k % 5 == 0 ? 24 : 12), 0);
+                Drawing.Box(rgb, w, h, x - 1, y0, x + 1, y0 + (k % 5 == 0 ? 24 : 12), 0);
             }
             Drawing.Text(rgb, w, h, "1 m", x0 + Px(1) + 20, y0, Letter, 0);
         }
 
         // Read the gun and its actual laying drive without posing anything in the editor. One principal barrel per
         // trunnion keeps coaxial guns from covering the drawing in duplicate angle labels.
-        void ReadGunMotion()
+        void ReadGunMotion(bool readElev, bool readTrav)
         {
             var components = DesignEditor.Instance?.AllComponents().ToList() ?? new();
             var guns = components.Select(c => c.TryCast<Sprocket.Vehicles.Cannons.Cannon>()).OfType<Sprocket.Vehicles.Cannons.Cannon>()
@@ -883,12 +977,16 @@ internal static class DrawingSheet
                     var pivot = V(trunnions.transform.position);
                     var bp = drive.BlueprintSlot.Blueprint;
                     Plugin.ModLog.LogInfo($"QOL_DRAWING mount {mountId}: gun {gunId.Value}, {cannon.Blueprint?.Caliber} mm, elevation {bp.Elevation.Min} to {bp.Elevation.Max}");
-                    motion.AddRange(DrawingOptions.Motion(shapes, pivot, tip, V(trunnions.transform.right), V(trunnions.transform.up),
-                        bp.Elevation.Min, bp.Elevation.Max, bp.Azimuth.Min, bp.Azimuth.Max, elevation, traverse));
+                    if (readElev)
+                        elevMotion.AddRange(DrawingOptions.Motion(shapes, pivot, tip, V(trunnions.transform.right), V(trunnions.transform.up),
+                            bp.Elevation.Min, bp.Elevation.Max, bp.Azimuth.Min, bp.Azimuth.Max, true, false));
+                    if (readTrav)
+                        travMotion.AddRange(DrawingOptions.Motion(shapes, pivot, tip, V(trunnions.transform.right), V(trunnions.transform.up),
+                            bp.Elevation.Min, bp.Elevation.Max, bp.Azimuth.Min, bp.Azimuth.Max, false, true));
                 }
                 catch (Exception ex) { Plugin.ModLog.LogWarning($"QOL_DRAWING gun limits: {ex.Message}; skipped this mount"); }
             }
-            Plugin.ModLog.LogInfo($"QOL_DRAWING {motion.Count} gun limit positions (elevation={elevation}, traverse={traverse})");
+            Plugin.ModLog.LogInfo($"QOL_DRAWING gun limit positions: elev={elevMotion.Count}, trav={travMotion.Count}");
         }
 
         // A separate ring-centred overlay, including guns mounted directly to the turret with no laying drive.
@@ -916,7 +1014,7 @@ internal static class DrawingSheet
                         .ThenBy(c => c.VehicleObject.VUID).FirstOrDefault();
                     if (cannon == null || !TryBarrel(cannon, out var shapes, out var tip)) { Plugin.ModLog.LogWarning("QOL_DRAWING turret limits: unreadable barrel, skipped ring"); continue; }
                     var bp = slot.Blueprint;
-                    motion.AddRange(DrawingOptions.TurretMotion(shapes, V(ring.transform.position), tip, V(ring.transform.up), bp.MinAngle, bp.MaxAngle));
+                    turretMotion.AddRange(DrawingOptions.TurretMotion(shapes, V(ring.transform.position), tip, V(ring.transform.up), bp.MinAngle, bp.MaxAngle));
                     Plugin.ModLog.LogInfo($"QOL_DRAWING turret {ring.VehicleObject.VUID}: limits {bp.MinAngle} to {bp.MaxAngle} degrees");
                 }
                 catch (Exception ex) { Plugin.ModLog.LogWarning($"QOL_DRAWING turret limits: {ex.Message}; skipped ring"); }
@@ -957,6 +1055,15 @@ internal static class DrawingSheet
             unreadable = 0;
             var shapes = new List<Drawing.Shape>();
             var seen = new HashSet<IntPtr>();
+            var isTrackPart = new Dictionary<IntPtr, bool>();
+            bool IsTrackOwner(Sprocket.Vehicles.VehicleObject? owner)
+            {
+                if (owner == null) return false;
+                if (isTrackPart.TryGetValue(owner.Pointer, out bool cached)) return cached;
+                bool track = DesignEditor.Each(owner.Components).Any(c => c?.GetIl2CppType().Namespace == "Sprocket.Vehicles.Tracks");
+                isTrackPart[owner.Pointer] = track;
+                return track;
+            }
             foreach (var part in DesignEditor.Instance?.AllParts() ?? Enumerable.Empty<Sprocket.Vehicles.VehicleObject>())
                 foreach (var filter in part.GetComponentsInChildren<MeshFilter>())
                 {
@@ -965,8 +1072,10 @@ internal static class DrawingSheet
                     var mesh = filter.sharedMesh;
                     if (r == null || aerials.Contains(r.Pointer) || !MeshTools.Drawn(r) || !r.gameObject.activeInHierarchy || mesh == null) continue;
                     if (!mesh.isReadable) { unreadable++; continue; }
-                    var shape = Shape(mesh, filter.transform.localToWorldMatrix);
-                    shape.ContourGroup = filter.GetComponentInParent<Sprocket.Vehicles.VehicleObject>()?.VUID ?? part.VUID;
+                    var ownerPart = filter.GetComponentInParent<Sprocket.Vehicles.VehicleObject>() ?? part;
+                    var shape = Shape(mesh, filter.transform.localToWorldMatrix, detectMicroIslands: true);
+                    shape.ContourGroup = ownerPart.VUID;
+                    shape.IsFineTread = IsTrackOwner(ownerPart);
                     shapes.Add(shape);
                 }
             // Crew figures (anything animated), as they stand now: they hide what's behind them and hold their place
@@ -979,7 +1088,7 @@ internal static class DrawingSheet
                     try
                     {
                         skin.BakeMesh(posed, true); // with its scale; its place and turn below
-                        var shape = Shape(posed, Matrix4x4.TRS(skin.transform.position, skin.transform.rotation, Vector3.one));
+                        var shape = Shape(posed, Matrix4x4.TRS(skin.transform.position, skin.transform.rotation, Vector3.one), detectMicroIslands: false);
                         shape.Edges = false;
                         shapes.Add(shape);
                     }
@@ -990,7 +1099,7 @@ internal static class DrawingSheet
         }
 
         /// A mesh (its own space) placed by `world`, as a shape.
-        static Drawing.Shape Shape(Mesh mesh, Matrix4x4 world)
+        static Drawing.Shape Shape(Mesh mesh, Matrix4x4 world, bool detectMicroIslands = false)
         {
             var vertices = mesh.vertices;
             var triangles = mesh.triangles;
@@ -998,7 +1107,29 @@ internal static class DrawingSheet
             for (int i = 0; i < points.Length; i++) points[i] = V(world.MultiplyPoint3x4(vertices[i]));
             var tris = new int[triangles.Length];
             for (int i = 0; i < tris.Length; i++) tris[i] = triangles[i];
-            return Drawing.Weld(points, tris);
+            if (world.determinant < 0f)
+            {
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                    (tris[t + 1], tris[t + 2]) = (tris[t + 2], tris[t + 1]);
+            }
+            N.Vector3[]? worldNormals = null;
+            var normals = mesh.normals;
+            if (normals != null && normals.Length == vertices.Length)
+            {
+                var normMat = world.inverse.transpose;
+                worldNormals = new N.Vector3[normals.Length];
+                for (int i = 0; i < normals.Length; i++)
+                {
+                    var wn = normMat.MultiplyVector(normals[i]);
+                    float sq = wn.sqrMagnitude;
+                    if (float.IsFinite(sq) && sq > 1e-12f)
+                    {
+                        float inv = 1f / MathF.Sqrt(sq);
+                        worldNormals[i] = new N.Vector3(wn.x * inv, wn.y * inv, wn.z * inv);
+                    }
+                }
+            }
+            return Drawing.Weld(points, tris, worldNormals, detectMicroIslands);
         }
 
         /// Everything as it was: the camera gone, the light and the floor back.
@@ -1053,6 +1184,401 @@ internal static class DrawingSheet
         {
             Plugin.ModLog.LogError($"QOL_DRAWING {what}: {ex}");
             DesignEditor.Instance?.Say($"Drawing sheet: {what}: {ex.Message}", 8);
+        }
+    }
+
+    /// Reusable captured drawing-sheet data: supports instant downscaled realtime preview
+    /// and full-resolution PNG export using the exact same compositing pipeline.
+    internal sealed class CapturedSheet
+    {
+        internal readonly string SafeName;
+        internal readonly int Width, Height;
+        internal readonly float Scale;
+        internal readonly int ShapeCount, UnreadableCount, MotionCount;
+        readonly (int W, int H)[] viewSizes;
+        readonly (int X, int Y)[] at;
+        readonly byte[][] colour, insideColour;
+        readonly bool[][] solid, insideSolid, ink, outlines, primaryOutlines, fineTread, microDetails;
+        readonly byte[][] creaseAngles;
+        readonly byte[] overlayInk;
+        readonly byte[]? elevInk, travInk, turretInk;
+
+        // Downscaled preview buffers (built once when opened in Studio for < 10 ms realtime redraws)
+        internal readonly int PreviewWidth, PreviewHeight, PreviewStep;
+        readonly (int W, int H)[] pViewSizes = Array.Empty<(int, int)>();
+        readonly (int X, int Y)[] pAt = Array.Empty<(int, int)>();
+        readonly byte[][] pColour = Array.Empty<byte[]>(), pInsideColour = Array.Empty<byte[]>();
+        readonly bool[][] pSolid = Array.Empty<bool[]>(), pInsideSolid = Array.Empty<bool[]>();
+        readonly bool[][] pInk = Array.Empty<bool[]>(), pOutlines = Array.Empty<bool[]>();
+        readonly bool[][] pPrimaryOutlines = Array.Empty<bool[]>(), pFineTread = Array.Empty<bool[]>(), pMicroDetails = Array.Empty<bool[]>();
+        readonly byte[][] pCreaseAngles = Array.Empty<byte[]>();
+        readonly byte[] pOverlayInk = Array.Empty<byte>();
+        readonly byte[]? pElevInk, pTravInk, pTurretInk;
+
+        internal CapturedSheet(
+            string safeName, int width, int height, float scale, int shapeCount, int unreadableCount, int motionCount,
+            (int W, int H)[] viewSizes, (int X, int Y)[] at,
+            byte[][] colour, bool[][] solid, byte[][] insideColour, bool[][] insideSolid,
+            bool[][] ink, bool[][] outlines,
+            bool[][] primaryOutlines, byte[][] creaseAngles, bool[][] fineTread, bool[][] microDetails,
+            byte[] overlayInk, byte[]? elevInk, byte[]? travInk, byte[]? turretInk, bool buildPreview)
+        {
+            SafeName = safeName; Width = width; Height = height; Scale = scale;
+            ShapeCount = shapeCount; UnreadableCount = unreadableCount; MotionCount = motionCount;
+            this.viewSizes = viewSizes; this.at = at;
+            this.colour = colour; this.solid = solid; this.insideColour = insideColour; this.insideSolid = insideSolid;
+            this.ink = ink; this.outlines = outlines;
+            this.primaryOutlines = primaryOutlines; this.creaseAngles = creaseAngles; this.fineTread = fineTread; this.microDetails = microDetails;
+            this.overlayInk = overlayInk; this.elevInk = elevInk; this.travInk = travInk; this.turretInk = turretInk;
+
+            if (!buildPreview)
+            {
+                PreviewStep = 1; PreviewWidth = width; PreviewHeight = height;
+                return;
+            }
+            PreviewStep = DrawingStudioMath.PreviewStep(width, 1400);
+            PreviewWidth = Math.Max(1, (width + PreviewStep - 1) / PreviewStep);
+            PreviewHeight = Math.Max(1, (height + PreviewStep - 1) / PreviewStep);
+            int n = viewSizes.Length;
+            pViewSizes = new (int, int)[n];
+            pAt = new (int, int)[n];
+            pColour = new byte[n][]; pInsideColour = new byte[n][];
+            pSolid = new bool[n][]; pInsideSolid = new bool[n][];
+            pInk = new bool[n][]; pOutlines = new bool[n][];
+            pPrimaryOutlines = new bool[n][]; pCreaseAngles = new byte[n][]; pFineTread = new bool[n][]; pMicroDetails = new bool[n][];
+            for (int i = 0; i < n; i++)
+            {
+                var (vw, vh) = viewSizes[i];
+                pAt[i] = (at[i].X / PreviewStep, at[i].Y / PreviewStep);
+                pColour[i] = DrawingStudioMath.DownsampleRgb(colour[i], vw, vh, PreviewStep, out int pw, out int ph);
+                pInsideColour[i] = DrawingStudioMath.DownsampleRgb(insideColour[i], vw, vh, PreviewStep, out _, out _);
+                pSolid[i] = DrawingStudioMath.DownsampleMask(solid[i], vw, vh, PreviewStep, out _, out _);
+                pInsideSolid[i] = DrawingStudioMath.DownsampleMask(insideSolid[i], vw, vh, PreviewStep, out _, out _);
+                pInk[i] = DrawingStudioMath.DownsampleMask(ink[i], vw, vh, PreviewStep, out _, out _);
+                pOutlines[i] = DrawingStudioMath.DownsampleMask(outlines[i], vw, vh, PreviewStep, out _, out _);
+                pPrimaryOutlines[i] = DrawingStudioMath.DownsampleMask(primaryOutlines[i], vw, vh, PreviewStep, out _, out _);
+                pCreaseAngles[i] = DrawingStudioMath.DownsampleMaxBytes(creaseAngles[i], vw, vh, PreviewStep, out _, out _);
+                pFineTread[i] = DrawingStudioMath.DownsampleMask(fineTread[i], vw, vh, PreviewStep, out _, out _);
+                pMicroDetails[i] = DrawingStudioMath.DownsampleMask(microDetails[i], vw, vh, PreviewStep, out _, out _);
+                pViewSizes[i] = (pw, ph);
+            }
+            pOverlayInk = DownsampleOverlay(overlayInk, width, height, PreviewStep, PreviewWidth, PreviewHeight);
+            if (elevInk != null) pElevInk = DownsampleOverlay(elevInk, width, height, PreviewStep, PreviewWidth, PreviewHeight);
+            if (travInk != null) pTravInk = DownsampleOverlay(travInk, width, height, PreviewStep, PreviewWidth, PreviewHeight);
+            if (turretInk != null) pTurretInk = DownsampleOverlay(turretInk, width, height, PreviewStep, PreviewWidth, PreviewHeight);
+        }
+
+        static byte[] DownsampleOverlay(byte[] src, int srcW, int srcH, int step, int dstW, int dstH)
+        {
+            if (step <= 1) return (byte[])src.Clone();
+            var dst = new byte[dstW * dstH];
+            for (int dy = 0; dy < dstH; dy++)
+            {
+                int sy0 = dy * step, sy1 = Math.Min(srcH, sy0 + step);
+                for (int dx = 0; dx < dstW; dx++)
+                {
+                    int sx0 = dx * step, sx1 = Math.Min(srcW, sx0 + step);
+                    byte darkest = 255;
+                    for (int sy = sy0; sy < sy1; sy++)
+                    {
+                        int row = sy * srcW;
+                        for (int sx = sx0; sx < sx1; sx++)
+                            if (src[row + sx] < darkest) darkest = src[row + sx];
+                    }
+                    dst[dy * dstW + dx] = darkest;
+                }
+            }
+            return dst;
+        }
+
+        internal byte[] Composite(DrawingStudioSettings s, DrawingPreviewTab tab, bool preview)
+        {
+            bool usePrev = preview && pOverlayInk.Length > 0;
+            int w = usePrev ? PreviewWidth : Width;
+            int h = usePrev ? PreviewHeight : Height;
+            var vs = usePrev ? pViewSizes : viewSizes;
+            var pos = usePrev ? pAt : at;
+            var col = usePrev ? pColour : colour;
+            var sol = usePrev ? pSolid : solid;
+            var inCol = usePrev ? pInsideColour : insideColour;
+            var inSol = usePrev ? pInsideSolid : insideSolid;
+            var fullInk = usePrev ? pInk : ink;
+            var sil = usePrev ? pOutlines : outlines;
+            var primArr = usePrev ? pPrimaryOutlines : primaryOutlines;
+            var creaseArr = usePrev ? pCreaseAngles : creaseAngles;
+            var treadArr = usePrev ? pFineTread : fineTread;
+            var microArr = usePrev ? pMicroDetails : microDetails;
+            var ov = usePrev ? pOverlayInk : overlayInk;
+            float sc = usePrev ? Scale / PreviewStep : Scale;
+
+            float strength = DrawingOptions.Strength(s.LineStrength);
+            bool useClean = s.LineMode == DrawingLineMode.CleanOutlines;
+            bool drawLines = s.LineMode != DrawingLineMode.None;
+            float mix = Math.Clamp(s.SeeThroughMix / 100f, 0f, 1f);
+            bool isBlueprint = tab == DrawingPreviewTab.Blueprint;
+            bool isLines = tab == DrawingPreviewTab.Lines || isBlueprint;
+
+            var (bgR, bgG, bgB) = DrawingStudioMath.PaperBase(s.PaperTone, s.CustomBgHex);
+            bool darkBg = !isBlueprint && (0.299f * bgR + 0.587f * bgG + 0.114f * bgB) < 110f;
+            byte inkGrey = DrawingStudioMath.InkGrey(s.LineDarkness, darkBg);
+            var rgb = new byte[w * h * 3];
+            if (isBlueprint)
+            {
+                Array.Fill(rgb, (byte)255);
+            }
+            else if (s.PaperGrain <= 0.01f)
+            {
+                if (bgR == 255 && bgG == 255 && bgB == 255)
+                {
+                    Array.Fill(rgb, (byte)255);
+                }
+                else
+                {
+                    for (int q = 0; q < rgb.Length; q += 3) { rgb[q] = bgR; rgb[q + 1] = bgG; rgb[q + 2] = bgB; }
+                }
+            }
+            else
+            {
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        var (pr, pg, pb) = DrawingStudioMath.PaperPixel(s.PaperTone, x, y, s.PaperGrain, s.CustomBgHex);
+                        int q = (y * w + x) * 3;
+                        rgb[q] = pr; rgb[q + 1] = pg; rgb[q + 2] = pb;
+                    }
+            }
+
+            int lineThick = Math.Clamp((int)MathF.Round(s.LineThickness), 1, 4);
+            // Match Studio preview weight to full-res export WYSIWYG (PreviewStep ~3 means 1 px preview = 3 px full-res).
+            float effStrength = usePrev && PreviewStep > 1
+                ? strength * (lineThick switch { 1 => 0.45f, 2 => 0.78f, _ => 1f })
+                : strength;
+            int primaryDilate = usePrev ? (lineThick >= 4 ? 2 : 1) : lineThick;
+            int secDilate = usePrev ? 1 : Math.Max(1, lineThick - 1);
+            int treadDilate = usePrev ? 1 : (lineThick >= 4 ? 2 : 1);
+            byte creaseThreshold = (byte)Math.Clamp((int)MathF.Round(s.CreaseAngleDeg), 5, 60);
+            int gridLineW = usePrev ? 1 : Math.Max(1, DrawingStudioMath.PreviewStep(Width, 1400));
+            var effGrid = s.EffectiveGridMode;
+
+            // Build sheet-space vehicle silhouette mask when Grid: Behind is active so the grid stops cleanly at the tank.
+            bool[]? vehicleMask = null;
+            if (effGrid == DrawingGridMode.Behind)
+            {
+                vehicleMask = new bool[w * h];
+                for (int i = 0; i < vs.Length; i++)
+                {
+                    var (vw, vh) = vs[i];
+                    int ox = pos[i].X, oy = pos[i].Y;
+                    var sBuf = sol[i];
+                    var isBuf = inSol[i];
+                    for (int y = 0; y < vh; y++)
+                    {
+                        int sy = oy + y;
+                        if (sy < 0 || sy >= h) continue;
+                        int dstRow = sy * w;
+                        int srcRow = y * vw;
+                        for (int x = 0; x < vw; x++)
+                        {
+                            int sx = ox + x;
+                            if (sx < 0 || sx >= w) continue;
+                            int p = srcRow + x;
+                            if (sBuf[p] || (tab == DrawingPreviewTab.SeeThrough && isBuf[p]))
+                                vehicleMask[dstRow + sx] = true;
+                        }
+                    }
+                }
+            }
+
+            // Background grid on Colour, Lines, and See-Through sheets (drawn onto paper beneath vehicle & annotations).
+            if (!isBlueprint && effGrid != DrawingGridMode.Off)
+            {
+                int gridStep = Math.Max(1, (int)MathF.Round(sc / 4f));
+                DrawingStudioMath.ApplyPaperGrid(rgb, w, h, gridStep, s.GridStrength, s.GridDarkness, darkBg, gridLineW, vehicleMask);
+            }
+
+            for (int i = 0; i < vs.Length; i++)
+            {
+                var (vw, vh) = vs[i];
+                int ox = pos[i].X, oy = pos[i].Y;
+                var cBuf = col[i]; var sBuf = sol[i];
+                var icBuf = inCol[i]; var isBuf = inSol[i];
+
+                bool needCleanLayers = useClean && (isLines || (drawLines && tab == DrawingPreviewTab.Colour));
+                bool[]? primary = null, secondary = null, tread = null, micro = null;
+                bool[]? fullLineMask = null;
+                if (needCleanLayers)
+                {
+                    primary = DrawingStudioMath.DilateMask(primArr[i], vw, vh, primaryDilate);
+                    var rawCrease = creaseArr[i];
+                    var secRaw = new bool[rawCrease.Length];
+                    for (int p = 0; p < rawCrease.Length; p++)
+                        if (rawCrease[p] >= creaseThreshold) secRaw[p] = true;
+                    secondary = DrawingStudioMath.DilateMask(secRaw, vw, vh, secDilate);
+                    tread = DrawingStudioMath.DilateMask(treadArr[i], vw, vh, treadDilate);
+                    micro = s.ShowRivets ? microArr[i] : null;
+                }
+                else if (isLines || (drawLines && tab == DrawingPreviewTab.Colour))
+                {
+                    fullLineMask = DrawingStudioMath.DilateMask(fullInk[i], vw, vh, primaryDilate);
+                }
+
+                var rawStMask = s.SeeThroughSilhouette ? sil[i] : fullInk[i];
+                var stMask = (drawLines && tab == DrawingPreviewTab.SeeThrough)
+                    ? DrawingStudioMath.DilateMask(rawStMask, vw, vh, primaryDilate) : rawStMask;
+
+                byte activeInk = isBlueprint ? (byte)0 : inkGrey;
+
+                for (int y = 0; y < vh; y++)
+                {
+                    int sy = oy + y;
+                    if (sy < 0 || sy >= h) continue;
+                    int dstRow = sy * w;
+                    int srcRow = y * vw;
+                    for (int x = 0; x < vw; x++)
+                    {
+                        int sx = ox + x;
+                        if (sx < 0 || sx >= w) continue;
+                        int p = srcRow + x;
+                        int q = (dstRow + sx) * 3;
+
+                        if (isLines)
+                        {
+                            if (needCleanLayers)
+                            {
+                                if (primary![p]) DrawingOptions.Ink(rgb, q, activeInk, effStrength);
+                                else if (secondary![p]) DrawingOptions.Ink(rgb, q, activeInk, usePrev ? effStrength * 0.78f : effStrength);
+                                else if (tread![p]) DrawingOptions.Ink(rgb, q, activeInk, usePrev ? effStrength * 0.62f : effStrength);
+                                else if (micro != null && micro[p]) DrawingOptions.Ink(rgb, q, activeInk, effStrength * 0.85f);
+                            }
+                            else if (fullLineMask != null && fullLineMask[p])
+                            {
+                                DrawingOptions.Ink(rgb, q, activeInk, effStrength);
+                            }
+                            continue;
+                        }
+
+                        bool hasShell = sBuf[p];
+                        bool hasCore = isBuf[p];
+                        if (tab == DrawingPreviewTab.Colour)
+                        {
+                            if (hasShell)
+                            {
+                                var (gr, gg, gb) = DrawingStudioMath.GradePixel(cBuf[p * 3], cBuf[p * 3 + 1], cBuf[p * 3 + 2], sx, sy, s);
+                                rgb[q] = gr; rgb[q + 1] = gg; rgb[q + 2] = gb;
+                            }
+                            if (drawLines)
+                            {
+                                if (needCleanLayers)
+                                {
+                                    if (primary![p]) DrawingOptions.Ink(rgb, q, inkGrey, effStrength);
+                                    else if (secondary![p]) DrawingOptions.Ink(rgb, q, inkGrey, usePrev ? effStrength * 0.78f : effStrength);
+                                    else if (tread![p]) DrawingOptions.Ink(rgb, q, inkGrey, usePrev ? effStrength * 0.62f : effStrength);
+                                    else if (micro != null && micro[p]) DrawingOptions.Ink(rgb, q, inkGrey, effStrength * 0.85f);
+                                }
+                                else if (fullLineMask != null && fullLineMask[p])
+                                {
+                                    DrawingOptions.Ink(rgb, q, inkGrey, effStrength);
+                                }
+                            }
+                        }
+                        else if (tab == DrawingPreviewTab.SeeThrough)
+                        {
+                            if (hasShell || hasCore)
+                            {
+                                byte er = hasShell ? cBuf[p * 3] : rgb[q];
+                                byte eg = hasShell ? cBuf[p * 3 + 1] : rgb[q + 1];
+                                byte eb = hasShell ? cBuf[p * 3 + 2] : rgb[q + 2];
+                                byte ir = hasCore ? icBuf[p * 3] : rgb[q];
+                                byte ig = hasCore ? icBuf[p * 3 + 1] : rgb[q + 1];
+                                byte ib = hasCore ? icBuf[p * 3 + 2] : rgb[q + 2];
+                                byte mr = (byte)MathF.Round(er * (1f - mix) + ir * mix);
+                                byte mg = (byte)MathF.Round(eg * (1f - mix) + ig * mix);
+                                byte mb = (byte)MathF.Round(eb * (1f - mix) + ib * mix);
+                                var (gr, gg, gb) = DrawingStudioMath.GradePixel(mr, mg, mb, sx, sy, s);
+                                rgb[q] = gr; rgb[q + 1] = gg; rgb[q + 2] = gb;
+                            }
+                            if (drawLines && stMask[p])
+                                DrawingOptions.Ink(rgb, q, inkGrey, effStrength);
+                        }
+                    }
+                }
+            }
+
+            // Stamp pre-rendered vector annotations (dimensions, labels, ruler, title block)
+            // plus toggleable instant motion layers (gun elevation, gun traverse, turret rotation).
+            void StampOverlay(byte[]? layer)
+            {
+                if (layer == null) return;
+                for (int p = 0; p < layer.Length; p++)
+                {
+                    byte v = layer[p];
+                    if (v >= 255) continue;
+                    int q = p * 3;
+                    float a = (255 - v) / 255f;
+                    if (isBlueprint)
+                    {
+                        rgb[q] = rgb[q + 1] = rgb[q + 2] = Math.Min(rgb[q], v);
+                    }
+                    else if (darkBg)
+                    {
+                        // Light ink on dark custom backgrounds so dimensions and spec text stay crisp.
+                        const float light = 238f;
+                        rgb[q] = (byte)MathF.Round(rgb[q] * (1f - a) + light * a);
+                        rgb[q + 1] = (byte)MathF.Round(rgb[q + 1] * (1f - a) + light * a);
+                        rgb[q + 2] = (byte)MathF.Round(rgb[q + 2] * (1f - a) + light * a);
+                    }
+                    else
+                    {
+                        rgb[q] = (byte)MathF.Round(rgb[q] * (1f - a) + v * a);
+                        rgb[q + 1] = (byte)MathF.Round(rgb[q + 1] * (1f - a) + v * a);
+                        rgb[q + 2] = (byte)MathF.Round(rgb[q + 2] * (1f - a) + v * a);
+                    }
+                }
+            }
+            StampOverlay(ov);
+            if (s.ShowElevation) StampOverlay(usePrev ? pElevInk : elevInk);
+            if (s.ShowTraverse) StampOverlay(usePrev ? pTravInk : travInk);
+            if (s.ShowTurretRotation) StampOverlay(usePrev ? pTurretInk : turretInk);
+
+            if (isBlueprint)
+            {
+                int gridStep = effGrid != DrawingGridMode.Off ? Math.Max(1, (int)MathF.Round(sc / 4f)) : 0;
+                return DrawingOptions.Blueprint(rgb, w, h, gridStep, DrawingOptions.Strength(s.GridStrength), DrawingOptions.Strength(s.GridDarkness), gridLineW, vehicleMask);
+            }
+            return rgb;
+        }
+
+        internal string Export(DrawingStudioSettings s, DrawingPreviewTab? singleTab, bool includeBlueprint = true)
+        {
+            var dir = PhotosDirectory();
+            var basePath = Path.Combine(dir, SafeName);
+
+            if (singleTab is { } tab)
+            {
+                string suffix = tab switch
+                {
+                    DrawingPreviewTab.Lines => ".png",
+                    DrawingPreviewTab.Colour => " (colour).png",
+                    DrawingPreviewTab.SeeThrough => " (see-through).png",
+                    DrawingPreviewTab.Blueprint => " (blueprint).png",
+                    _ => ".png"
+                };
+                string path = basePath + suffix;
+                Drawing.SavePng(path, Width, Height, Composite(s, tab, preview: false));
+                Plugin.ModLog.LogInfo($"QOL_DRAWING_STUDIO saved {path} ({Width}x{Height}, tab={tab}, lineMode={s.LineMode}, paper={s.PaperTone})");
+                DesignEditor.Instance?.Say($"Drawing Studio exported: {Path.GetFileName(path)}", 6);
+                return path;
+            }
+
+            Drawing.SavePng(basePath + ".png", Width, Height, Composite(s, DrawingPreviewTab.Lines, preview: false));
+            Drawing.SavePng(basePath + " (colour).png", Width, Height, Composite(s, DrawingPreviewTab.Colour, preview: false));
+            Drawing.SavePng(basePath + " (see-through).png", Width, Height, Composite(s, DrawingPreviewTab.SeeThrough, preview: false));
+            if (includeBlueprint)
+                Drawing.SavePng(basePath + " (blueprint).png", Width, Height, Composite(s, DrawingPreviewTab.Blueprint, preview: false));
+
+            Plugin.ModLog.LogInfo($"QOL_DRAWING saved {basePath}.png, (colour), (see-through){(includeBlueprint ? ", (blueprint)" : "")}, {Width}x{Height}: {ShapeCount} shapes, {UnreadableCount} unreadable; lineMode={s.LineMode}, strength={s.LineStrength:0}%, paper={s.PaperTone}, grain={s.PaperGrain:0}%, motion={MotionCount}");
+            DesignEditor.Instance?.Say($"Drawing sheet saved ({(includeBlueprint ? "lines, colour, see-through, blueprint" : "lines, colour, see-through")}): {SafeName}.png", 8);
+            return basePath + ".png";
         }
     }
 }

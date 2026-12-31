@@ -16,9 +16,35 @@ namespace SprocketQoL;
 public static class MergeFaces
 {
     static int sides; // index into SideNames / SideModes
+    static float maxAngleDeg = 20f;
     static bool mirror; // the editor's Mirror was on when Merge was pressed
     static readonly string[] SideNames = { "Shared points: remove extra lines", "Shared points: allow gaps", "Shared points: keep corners" };
+    static readonly string[] SideShortNames = { "Remove lines", "Allow gaps", "Keep corners" };
     static readonly FaceMerge.SidePoints[] SideModes = { FaceMerge.SidePoints.TakeOutLine, FaceMerge.SidePoints.RunPast, FaceMerge.SidePoints.Keep };
+
+    internal static float MaxAngleDeg { get => maxAngleDeg; set => maxAngleDeg = Math.Clamp(value, 1f, 60f); }
+    internal static int SideModeIndex { get => sides; set => sides = ((value % SideModes.Length) + SideModes.Length) % SideModes.Length; }
+    internal static string SideModeShortLabel => SideShortNames[sides];
+
+    internal static bool ApplyFromPopup(PlateStructureEditor e)
+    {
+        mirror = e.meshEditor.Symmetry;
+        bool ok = false;
+        MeshTools.Run(e, "Merge faces", mesh =>
+        {
+            var result = Apply(mesh);
+            ok = result.StartsWith("merged");
+            return (ok, result);
+        });
+        return ok;
+    }
+
+    internal static (bool Done, string Message) ApplyToMesh(EditMesh mesh, bool useMirror)
+    {
+        mirror = useMirror;
+        var result = Apply(mesh);
+        return (result.StartsWith("merged"), result);
+    }
 
     internal static void Draw(PlateStructureEditor __instance, Panel layout) => Ui.Inspector("Merge faces", layout, () =>
     {
@@ -26,13 +52,15 @@ public static class MergeFaces
         if (ui == null || __instance.TryCast<FreeformPlateStructureEditor>() == null) return; // face editing is freeform only
         Ui.Section(layout, "Merge faces");
         ui.InfoField("Faces mode: select adjacent flat faces to merge them into fewer faces. Ctrl+Z undoes.", 2);
+        ui.Slider("Max angle (°)", maxAngleDeg, 1, 60, Ui.FloatCallback(v => maxAngleDeg = MathF.Round(v)));
         var sideTip = new Tip("Shared boundary points", "Choose how boundary points shared with unselected faces are handled: Remove extra lines, Allow gaps, or Keep corners.");
         ui.Button(SideNames[sides], Ui.Callback(() => { sides = (sides + 1) % SideNames.Length; __instance.RequestRedraw(); }), sideTip);
-        var tip = new Tip("Merge selected faces", "Select 2+ adjacent faces to merge flat surfaces (angles over 20° stay separate). Follows Mirror; Ctrl+Z undoes.");
+        var tip = new Tip("Merge selected faces", "Select 2+ adjacent faces to merge flat surfaces (angles over Max angle stay separate). Follows Mirror; Ctrl+Z undoes.");
         ui.Button("Merge selected faces", Ui.Callback(() =>
         {
-            mirror = __instance.meshEditor.Symmetry;
-            MeshTools.Run(__instance, "Merge faces", mesh => Apply(mesh) is var result && result.StartsWith("merged") ? (true, result) : (false, result));
+            bool ok = ApplyFromPopup(__instance);
+            if (!MeshTools.Outlining && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+                ToolDragAssist.OpenPopup(__instance, ToolId.MergeFaces);
         }), tip);
 
         Ui.Section(layout, "Separate");
@@ -104,7 +132,7 @@ public static class MergeFaces
             foreach (int f in FaceMerge.Mirrored(pos, corners, selected.ToList(), tolerance)) if (selected.Add(f)) twins++;
         }
 
-        var plan = FaceMerge.Plan(pos, corners, selected, loose, SideModes[sides]);
+        var plan = FaceMerge.Plan(pos, corners, selected, loose, SideModes[sides], maxAngleDeg);
         var todo = plan.Where(g => g.Why == null).ToList();
         var why = string.Join("; ", plan.Where(g => g.Why != null).Select(g => g.Why).Distinct());
         if (todo.Count == 0) return "nothing merged: " + why;

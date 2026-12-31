@@ -258,6 +258,107 @@ static class FeedbackQolTests
         var (noMirrorDesc, noMirrorOnly) = RivetAssistMath.ExpandWithMirrorPartners(inBox, screenRivets, includeMirror: false);
         Check(noMirrorDesc.SequenceEqual(new[] { 7, 6, 1, 0 }) && noMirrorOnly.Count == 0, "includeMirror=false keeps only boxed indices sorted descending");
 
+        // DrawingStudioMath: presets, deterministic grain, color grading, downsampling, RGBA conversion
+        var clean = DrawingStudioSettings.FromPreset(DrawingStylePreset.Clean);
+        var book = DrawingStudioSettings.FromPreset(DrawingStylePreset.BookPrint);
+        var vintage = DrawingStudioSettings.FromPreset(DrawingStylePreset.VintageManual);
+        var blue = DrawingStudioSettings.FromPreset(DrawingStylePreset.TechnicalBlue);
+        Check(clean.LineMode == DrawingLineMode.CleanOutlines && clean.PaperTone == DrawingPaperTone.White && clean.PaperGrain == 0f, "Clean preset defaults");
+        Check(book.LineMode == DrawingLineMode.FullWireframe && book.PaperTone == DrawingPaperTone.Cream && book.PaperGrain > 0f && book.Brightness > 0f, "BookPrint preset lifts brightness and adds grain/wireframe");
+        Check(vintage.PaperTone == DrawingPaperTone.AgedPaper && vintage.Warmth > book.Warmth && vintage.PaperGrain > book.PaperGrain, "VintageManual preset is warmer and grainier");
+        Check(blue.BlueprintGrid && blue.GridStrength > 0f, "TechnicalBlue preset enables blueprint grid");
+        Check(DrawingStudioMath.GrainAt(17, 42) == DrawingStudioMath.GrainAt(17, 42) && MathF.Abs(DrawingStudioMath.GrainAt(17, 42)) <= 1f, "GrainAt is deterministic and bounded");
+        Check(DrawingStudioMath.InkGrey(100f) == 0 && DrawingStudioMath.InkGrey(0f) == 160, "InkGrey maps 100->0 black and 0->160 light grey");
+        var (cr, cg, cb) = DrawingStudioMath.GradePixel(120, 140, 80, 5, 5, clean);
+        Check(cr == 120 && cg == 140 && cb == 80, "Clean preset GradePixel is identity");
+        var (br, bg, bb) = DrawingStudioMath.GradePixel(120, 140, 80, 5, 5, book);
+        Check(br > 120 && bg > 140 && bb > 80, "BookPrint preset brightens/fades dark paint");
+        Check(DrawingStudioMath.PreviewStep(2400, 820) == 3 && DrawingStudioMath.PreviewStep(700, 820) == 1, "PreviewStep computes clean downsample stride");
+        var downMask = DrawingStudioMath.DownsampleMask(new[] { false, true, false, false }, 2, 2, 2, out int dmW, out int dmH);
+        Check(dmW == 1 && dmH == 1 && downMask[0], "DownsampleMask OR-pools thin lines");
+        var rgba = DrawingStudioMath.RgbToRgba(new byte[] { 10, 20, 30, 40, 50, 60 });
+        Check(rgba.Length == 8 && rgba[0] == 10 && rgba[3] == 255 && rgba[6] == 60 && rgba[7] == 255, "RgbToRgba sets opaque alpha");
+
+        // ToolPopupMath: LegacyToolMode master override
+        Check(ToolPopupMath.UseInteractiveDrag(legacyMode: false, interactiveDragEnabled: true), "drag active when legacy off and drag on");
+        Check(!ToolPopupMath.UseInteractiveDrag(legacyMode: true, interactiveDragEnabled: true), "LegacyToolMode disables interactive drag");
+        Check(!ToolPopupMath.UseInteractiveDrag(legacyMode: false, interactiveDragEnabled: false), "drag toggle disables drag");
+        Check(ToolPopupMath.UseAdjustPopup(legacyMode: false, adjustPopupsEnabled: true), "popup active when legacy off and popup on");
+        Check(!ToolPopupMath.UseAdjustPopup(legacyMode: true, adjustPopupsEnabled: true), "LegacyToolMode disables adjust popups");
+
+        // ToolPopupMath: DragDelta (normal, Shift 0.2x fine, clamping)
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, 100f, 0.5f, fine: false, 1f, 500f) - 80f) < 1e-4f, "100 px * 0.5 mm/px = +50 mm -> 80 mm");
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, 100f, 0.5f, fine: true, 1f, 500f) - 40f) < 1e-4f, "Shift fine mode scales by 0.2x -> +10 mm -> 40 mm");
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, 5000f, 0.5f, fine: false, 1f, 500f) - 500f) < 1e-4f, "DragDelta clamps at max 500");
+        Check(MathF.Abs(ToolPopupMath.DragDelta(30f, -5000f, 0.5f, fine: false, 1f, 500f) - 1f) < 1e-4f, "DragDelta clamps at min 1");
+
+        // ToolPopupMath: StepInt & StepFloat
+        Check(ToolPopupMath.StepInt(4, 1, 2, 16) == 5 && ToolPopupMath.StepInt(16, 1, 2, 16) == 16 && ToolPopupMath.StepInt(2, -1, 2, 16) == 2, "StepInt clamps 2..16");
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 1f, 10f, shift: false, 1, 1f, 500f) - 31f) < 1e-4f, "StepFloat normal step +1");
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 1f, 10f, shift: true, -1, 1f, 500f) - 20f) < 1e-4f, "StepFloat shift step -10");
+
+        // ToolPopupMath: ParseTyped
+        Check(ToolPopupMath.ParseTyped("42.5", 1f, 500f, out float tv1) && MathF.Abs(tv1 - 42.5f) < 1e-4f, "ParseTyped parses 42.5");
+        Check(ToolPopupMath.ParseTyped("-25", -500f, 500f, out float tv2) && MathF.Abs(tv2 - -25f) < 1e-4f, "ParseTyped parses negative -25");
+        Check(ToolPopupMath.ParseTyped("999", 1f, 500f, out float tv3) && MathF.Abs(tv3 - 500f) < 1e-4f, "ParseTyped clamps out-of-range high");
+        Check(!ToolPopupMath.ParseTyped("", 1f, 500f, out _) && !ToolPopupMath.ParseTyped("-", -500f, 500f, out _)
+            && !ToolPopupMath.ParseTyped(".", 1f, 500f, out _) && !ToolPopupMath.ParseTyped("-.", -500f, 500f, out _), "ParseTyped rejects incomplete buffers");
+
+        // ToolPopupMath: DragState transitions
+        var ds = new ToolPopupMath.DragState();
+        ds.Start(30f, 4);
+        Check(ds.Phase == ToolPopupMath.DragPhase.Dragging && ds.Primary == 30f && ds.Secondary == 4, "DragState starts in Dragging");
+        ds.UpdatePreview(false, "faces fold");
+        Check(!ds.TryConfirm() && ds.Phase == ToolPopupMath.DragPhase.Dragging && ds.Error == "faces fold", "invalid preview blocks TryConfirm");
+        ds.UpdatePreview(true);
+        Check(ds.TryConfirm() && ds.Phase == ToolPopupMath.DragPhase.Confirmed, "valid preview allows TryConfirm");
+        ds.Start(30f, 4);
+        ds.Typed = "12";
+        ds.Cancel();
+        Check(ds.Phase == ToolPopupMath.DragPhase.Cancelled && ds.Typed == "", "Cancel transitions to Cancelled and clears Typed");
+
+        // ToolPopupMath 2.0: DragAccumulator mid-drag Shift/Ctrl re-anchoring (zero jump!)
+        var acc = new ToolPopupMath.DragAccumulator();
+        acc.Start(100f, 30f);
+        float v1 = acc.Update(200f, 0.5f, fine: false, snap: false, snapStep: 5f, 1f, 500f, 0.1f); // +50 -> 80
+        Check(MathF.Abs(v1 - 80f) < 1e-4f, $"DragAccumulator normal drag = 80, got {v1}");
+        // Toggle Shift ON at exact same cursor position 200 -> MUST stay 80 (no snap-back to 40!)
+        float v2 = acc.Update(200f, 0.5f, fine: true, snap: false, snapStep: 5f, 1f, 500f, 0.1f);
+        Check(MathF.Abs(v2 - 80f) < 1e-4f, $"DragAccumulator Shift-on mid-drag has zero jump, got {v2}");
+        // Drag +50px with Shift ON -> +50 * 0.5 * 0.2 = +5 -> 85
+        float v3 = acc.Update(250f, 0.5f, fine: true, snap: false, snapStep: 5f, 1f, 500f, 0.1f);
+        Check(MathF.Abs(v3 - 85f) < 1e-4f, $"DragAccumulator Shift fine +50px = 85, got {v3}");
+        // Toggle Shift OFF and Ctrl snap ON at cursor 250 -> stays 85, then +14px -> 85 + 7 = 92 -> snaps to 90
+        float v4 = acc.Update(250f, 0.5f, fine: false, snap: true, snapStep: 5f, 1f, 500f, 0.1f);
+        Check(MathF.Abs(v4 - 85f) < 1e-4f, $"DragAccumulator Shift-off/Ctrl-on zero jump, got {v4}");
+        float v5 = acc.Update(264f, 0.5f, fine: false, snap: true, snapStep: 5f, 1f, 500f, 0.1f);
+        Check(MathF.Abs(v5 - 90f) < 1e-4f, $"DragAccumulator Ctrl snaps 92 -> 90, got {v5}");
+
+        // ToolPopupMath 2.0: ScreenAlignedDragDelta & ClampMmPerPixel
+        Check(MathF.Abs(ToolPopupMath.ScreenAlignedDragDelta(0f, 20f, 0f, 1f) - 20f) < 1e-4f, "vertical screen normal projects dy");
+        Check(MathF.Abs(ToolPopupMath.ScreenAlignedDragDelta(15f, 99f, 0.05f, 0.05f) - 15f) < 1e-4f, "short projected normal falls back to dx");
+        Check(MathF.Abs(ToolPopupMath.ClampMmPerPixel(0.001f) - 0.05f) < 1e-4f && MathF.Abs(ToolPopupMath.ClampMmPerPixel(99f) - 4.0f) < 1e-4f, "ClampMmPerPixel bounds [0.05, 4.0]");
+
+        // ToolPopupMath 2.0: Unified StepFloat (Shift = fine, Ctrl = coarse) & Normalized01
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 5f, 1f, 25f, shift: true, ctrl: false, 1, 0f, 500f) - 31f) < 1e-4f, "StepFloat Shift = fine (+1)");
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 5f, 1f, 25f, shift: false, ctrl: true, 1, 0f, 500f) - 55f) < 1e-4f, "StepFloat Ctrl = coarse (+25)");
+        Check(MathF.Abs(ToolPopupMath.StepFloat(30f, 5f, 1f, 25f, shift: false, ctrl: false, -1, 0f, 500f) - 25f) < 1e-4f, "StepFloat normal (-5)");
+        Check(MathF.Abs(ToolPopupMath.Normalized01(50f, 0f, 200f) - 0.25f) < 1e-4f, "Normalized01(50, 0, 200) == 0.25");
+
+        // ToolPopupMath 2.0: ComputeMeshChecksum detects 0.1 mm vertex move with identical vert/face counts
+        ulong ckA = ToolPopupMath.ComputeMeshChecksum(8, 6, new float[] { 0f, 0f, 0f, 1f, 0f, 0f });
+        ulong ckB = ToolPopupMath.ComputeMeshChecksum(8, 6, new float[] { 0f, 0f, 0f, 1.0001f, 0f, 0f });
+        Check(ckA != ckB, "ComputeMeshChecksum detects 0.1 mm vertex shift with same topology");
+
+        // ToolPopupMath 2.0: InlineNumberBuffer
+        var nb = new ToolPopupMath.InlineNumberBuffer();
+        nb.AppendDigit('1'); nb.AppendDigit('2'); nb.AppendDot(); nb.AppendDigit('5');
+        Check(nb.Text == "12.5" && nb.TryParse(-500f, 500f, out float nbv) && MathF.Abs(nbv - 12.5f) < 1e-4f, "InlineNumberBuffer parses 12.5");
+        nb.ToggleSign();
+        Check(nb.Text == "-12.5" && nb.TryParse(-500f, 500f, out nbv) && MathF.Abs(nbv - -12.5f) < 1e-4f, "InlineNumberBuffer ToggleSign -> -12.5");
+        nb.Backspace(); nb.Backspace();
+        Check(nb.Text == "-12" && nb.TryParse(-500f, 500f, out nbv) && MathF.Abs(nbv - -12f) < 1e-4f, "InlineNumberBuffer Backspace -> -12");
+
         Console.WriteLine($"FEEDBACK_QOL_TESTS_OK {checks}");
     }
 }

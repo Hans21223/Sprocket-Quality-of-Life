@@ -34,6 +34,7 @@
     <Compile Include="..\SprocketQoL\DriveSim.cs" Link="DriveSim.cs" />
     <Compile Include="..\SprocketQoL\GearSpacing.cs" Link="GearSpacing.cs" />
     <Compile Include="..\SprocketQoL\Cloth.cs" Link="Cloth.cs" />
+    <Compile Include="..\SprocketQoL\ClothNetBuilder.cs" Link="ClothNetBuilder.cs" />
     <Compile Include="..\SprocketQoL\GizmoPicking.cs" Link="GizmoPicking.cs" />
     <Compile Include="..\SprocketQoL\MeshPicking.cs" Link="MeshPicking.cs" />
     <Compile Include="..\SprocketQoL\BuildPrediction.cs" Link="BuildPrediction.cs" />
@@ -53,11 +54,26 @@
     <Compile Include="..\SprocketQoL\GameBindingRules.cs" Link="GameBindingRules.cs" />
     <Compile Include="..\SprocketQoL\PartVisibilityState.cs" Link="PartVisibilityState.cs" />
     <Compile Include="..\SprocketQoL\FeedbackQolMath.cs" Link="FeedbackQolMath.cs" />
+    <Compile Include="..\SprocketQoL\DrawingStudioMath.cs" Link="DrawingStudioMath.cs" />
     <Compile Include="..\SprocketQoL\RivetAssistMath.cs" Link="RivetAssistMath.cs" />
+    <Compile Include="..\SprocketQoL\ToolPopupMath.cs" Link="ToolPopupMath.cs" />
     <Compile Include="..\SprocketQoL\RuntimeSafety.cs" Link="RuntimeSafety.cs" />
     <Compile Include="..\SprocketQoL\NativeHookAbi.cs" Link="NativeHookAbi.cs" />
     <Compile Include="..\SprocketQoL\CameraPrecisionMath.cs" Link="CameraPrecisionMath.cs" />
     <Compile Include="..\SprocketQoL\TurretPreviewMath.cs" Link="TurretPreviewMath.cs" />
     <Compile Include="..\SprocketQoL\UpdateRules.cs" Link="UpdateRules.cs" />
+    <Compile Include="..\SprocketQoL\RadialWheelMath.cs" Link="RadialWheelMath.cs" />
+    <Compile Include="..\SprocketQoL\BridgeLoft.cs" Link="BridgeLoft.cs" />
+    <Compile Include="..\SprocketQoL\BooleanSeamMath.cs" Link="BooleanSeamMath.cs" />
+    <Compile Include="..\SprocketQoL\MicroPolishMath.cs" Link="MicroPolishMath.cs" />
+    <Compile Include="..\SprocketQoL\TransformOrientation.cs" Link="TransformOrientation.cs" />
+    <Compile Include="..\SprocketQoL\AngleProtractor.cs" Link="AngleProtractor.cs" />
+    <Compile Include="..\SprocketQoL\PlanarMeshClipper.cs" Link="PlanarMeshClipper.cs" />
+    <Compile Include="..\SprocketQoL\CadGenerators.cs" Link="CadGenerators.cs" />
+    <Compile Include="..\SprocketQoL\LoopAndSelectTools.cs" Link="LoopAndSelectTools.cs" />
+    <Compile Include="..\SprocketQoL\SurfaceConformSessions.cs" Link="SurfaceConformSessions.cs" />
+    <Compile Include="..\SprocketQoL\PartPaintMath.cs" Link="PartPaintMath.cs" />
+    <Compile Include="..\SprocketQoL\BooleanMeshCleaner.cs" Link="BooleanMeshCleaner.cs" />
+    <Compile Include="..\SprocketQoL\ViewportToolbarMath.cs" Link="ViewportToolbarMath.cs" />
   </ItemGroup>
 </Project>

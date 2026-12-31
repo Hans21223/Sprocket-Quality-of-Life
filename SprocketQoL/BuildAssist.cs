@@ -411,8 +411,24 @@ internal static class BuildAssist
         Vector2 c1=marker+new Vector2(-6,-6), c2=marker+new Vector2(6,-6), c3=marker+new Vector2(6,6), c4=marker+new Vector2(-6,6);
         GeometryPreview.DrawScreenLines(new[] { from,to, to,marker, c1,c2, c2,c3, c3,c4, c4,c1 },
             g.Applied ? new Color(.35f,1,.55f) : new Color(1,.8f,.25f), 2);
-        label ??= new GUIStyle(GUI.skin.box) { fontSize=13, alignment=TextAnchor.MiddleLeft };
-        GUI.Box(new Rect(Math.Clamp(marker.x+12,4,Math.Max(4,Screen.width-284)),
-            Math.Clamp(Screen.height-marker.y+10,4,Math.Max(4,Screen.height-30)),280,26),g.Text,label);
+        label ??= new GUIStyle(GUI.skin.label) { fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft, normal = { textColor = SprocketGlTheme.Ink } };
+        var boxRect = new Rect(Math.Clamp(marker.x + 12f, 4f, Math.Max(4f, Screen.width - 284f)),
+            Math.Clamp(Screen.height - marker.y + 10f, 4f, Math.Max(4f, Screen.height - 30f)), 280f, 24f);
+        if (SprocketGlTheme.EnsureMaterial())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                if (SprocketGlTheme.BeginGlPass())
+                {
+                    SprocketGlTheme.DrawQuad(boxRect, SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawQuad(new Rect(boxRect.x + 1f, boxRect.y + 1f, 2f, boxRect.height - 2f), g.Applied ? new Color(0.35f, 1f, 0.55f, 1f) : SprocketGlTheme.Amber);
+                    SprocketGlTheme.DrawRectOutline(boxRect, g.Applied ? new Color(0.35f, 1f, 0.55f, 0.9f) : SprocketGlTheme.Amber);
+                }
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(new Rect(boxRect.x + 8f, boxRect.y, boxRect.width - 12f, boxRect.height), g.Text, label));
     }
 }

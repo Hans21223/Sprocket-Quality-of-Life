@@ -304,23 +304,39 @@ internal static class SlideAssist
     {
         public object Slide = null!;
         public IntPtr Editor;
+        public int PartVuid;
         public int Vertices;
         public float Percent;
         public bool Even, Flip, Clamp;
         public Dictionary<int, Vector3> Expected = new();
     }
+
+    static int PartVuidOf(PlateStructureEditor? e)
+    {
+        try { return e?.Component?.VehicleObject is { } vo ? (int)vo.VUID : -1; }
+        catch { return -1; }
+    }
     static Last? last;
-    const float BoxWidth = 260, Row = 24, Head = 24, Pad = 6;
+    const float BoxWidth = 276, Row = 24, Head = 26, Pad = 8;
     static readonly string[] rows = { "Amount", "Even", "Flip", "Clamp" };
+    static Vector2? slideHeaderGrab;
+    static bool slideScrubbing, slideScrubMoved, slideTyping;
+    static float slideScrubStartX, slideScrubStartVal;
+    static readonly ToolPopupMath.InlineNumberBuffer slideTypeBuf = new();
+
+    internal static void DismissPopup() { last = null; slideHeaderGrab = null; slideScrubbing = false; slideTyping = false; slideTypeBuf.Clear(); PointerOverPopup = false; }
+    internal static bool BlocksHotkeys => Sliding || slideTyping;
+    internal static bool PointerOverPopup { get; private set; }
 
     static void Remember(MeshGeometryEditOp op)
     {
+        ToolDragAssist.DismissPopup();
         if (Get(op, "edgeSlideOp") is not { } slide || Hotkeys.Current is not { } e || Mesh() is not { } mesh) return;
         var verts = Items(Get(slide, "slideVerts"));
         if (verts.Count == 0) return;
         last = new Last
         {
-            Slide = slide, Editor = e.Pointer, Vertices = mesh.vertices.Count, Percent = Read(slide, "lastPerc", 0f) * 100,
+            Slide = slide, Editor = e.Pointer, PartVuid = PartVuidOf(e), Vertices = mesh.vertices.Count, Percent = Read(slide, "lastPerc", 0f) * 100,
             Even = Read(slide, "UseEven", false), Flip = Read(slide, "Flipped", false), Clamp = Read(slide, "Clamp", true),
         };
         Expect(mesh, verts);
@@ -368,11 +384,32 @@ internal static class SlideAssist
     static Rect Box()
     {
         float height = Head + rows.Length * Row + Pad * 2;
-        return new Rect(12, Math.Max(0, Screen.height - height - 120), BoxWidth, height);
+        if (ToolDragAssist.PopupPosition is { } saved)
+        {
+            float x = Math.Clamp(saved.x, 4f, Math.Max(4f, Screen.width - BoxWidth - 4f));
+            float y = Math.Clamp(saved.y, 4f, Math.Max(4f, Screen.height - height - 4f));
+            return new Rect(x, y, BoxWidth, height);
+        }
+        return new Rect(14, Math.Max(48, Screen.height - height - 210), BoxWidth, height);
     }
 
+    static Rect CloseRect(Rect box) => new(box.xMax - 26f, box.y + 1f, 25f, Head - 1f);
+    static Rect ResetRect(Rect box) => new(box.xMax - 52f, box.y + 1f, 25f, Head - 1f);
     static Rect RowRect(Rect box, int i) => new(box.x + Pad, box.y + Head + Pad + i * Row, box.width - Pad * 2, Row);
-    static Rect Field(Rect row) => new(row.x + row.width * 0.45f, row.y + 2, row.width * 0.55f, row.height - 4);
+    static Rect Field(Rect row) => new(row.x + row.width * 0.44f, row.y + 2, row.width * 0.56f, row.height - 4);
+    static Rect MinusRect(Rect f) => new(f.x, f.y, 24f, f.height);
+    static Rect PlusRect(Rect f) => new(f.xMax - 24f, f.y, 24f, f.height);
+
+    static bool ApplySlide(Action mutate)
+    {
+        if (last == null) return false;
+        var before = (last.Percent, last.Even, last.Flip, last.Clamp);
+        mutate();
+        if (last.Clamp) last.Percent = Math.Clamp(last.Percent, -100, 100);
+        if (Again()) return true;
+        (last.Percent, last.Even, last.Flip, last.Clamp) = before;
+        return false;
+    }
 
     /// From DesignEditor.Update: the slide's end, typing, a deferred slide after Loop cut, and the box's clicks.
     internal static void Tick()
@@ -381,88 +418,235 @@ internal static class SlideAssist
         if (sliding != null && Time.frameCount - seenFrame > 2) End(); // confirmed, cancelled or gone
         if (sliding != null && Keyboard.current is { } keys) TypeKeys(keys);
         if (slideNext is { } next && Time.frameCount > slideAfter) { slideNext = null; StartEdgeSlide(next); }
-        if (last == null) return;
-        if (Hotkeys.Current is not { } e || e.Pointer != last.Editor || Mesh() is not { } mesh || mesh.vertices.Count != last.Vertices
+        if (last == null) { PointerOverPopup = false; return; }
+        if (Hotkeys.Current is not { } e || (last.PartVuid >= 0 ? PartVuidOf(e) != last.PartVuid : e.Pointer != last.Editor) || Mesh() is not { } mesh || mesh.vertices.Count != last.Vertices
             || last.Expected.Any(kv => kv.Key >= mesh.vertices.Count || (mesh.vertices[kv.Key].position - kv.Value).sqrMagnitude > 1e-10f)
-            || Keyboard.current?.escapeKey.wasPressedThisFrame == true || sliding != null)
-        { last = null; return; } // the design changed some other way, or a new slide started
-        if (Mouse.current is not { } mouse) return;
+            || sliding != null || EditorModal.BlocksInput || RadialWheelMenu.Open)
+        { DismissPopup(); return; } // the design changed some other way, or a new slide started
+        last.Editor = e.Pointer;
+
+        var kb = Keyboard.current;
+        if (slideTyping && kb != null)
+        {
+            PointerOverPopup = true;
+            InputShield.Claim();
+            if (kb.escapeKey.wasPressedThisFrame) { slideTyping = false; slideTypeBuf.Clear(); return; }
+            if (kb[Key.Enter].wasPressedThisFrame || kb[Key.NumpadEnter].wasPressedThisFrame)
+            {
+                float maxR = last.Clamp ? 100f : 500f;
+                if (slideTypeBuf.TryParse(-maxR, maxR, out float val)) ApplySlide(() => last.Percent = val);
+                slideTyping = false; slideTypeBuf.Clear();
+                return;
+            }
+            ToolDragAssist.FeedKeyboardToBuffer(kb, slideTypeBuf);
+        }
+        else if (kb?.escapeKey.wasPressedThisFrame == true)
+        {
+            DismissPopup();
+            return;
+        }
+
+        if (Mouse.current is not { } mouse) { PointerOverPopup = false; return; }
         var p = mouse.position.ReadValue();
         var gui = new Vector2(p.x, Screen.height - p.y);
         var box = Box();
-        if (!box.Contains(gui)) return;
+        PointerOverPopup = box.Contains(gui) || slideHeaderGrab != null || slideScrubbing || slideTyping;
+        bool shift = kb?.shiftKey.isPressed == true;
+        bool ctrl = kb?.ctrlKey.isPressed == true;
+
+        if (slideHeaderGrab is { } grab)
+        {
+            InputShield.Claim();
+            if (!mouse.leftButton.isPressed)
+            {
+                slideHeaderGrab = null;
+                ToolDragAssist.SavePopupPosition();
+                return;
+            }
+            ToolDragAssist.SetPopupPosition(new Vector2(
+                Math.Clamp(gui.x - grab.x, 4f, Math.Max(4f, Screen.width - box.width - 4f)),
+                Math.Clamp(gui.y - grab.y, 4f, Math.Max(4f, Screen.height - box.height - 4f))));
+            return;
+        }
+
+        if (slideScrubbing)
+        {
+            InputShield.Claim();
+            float dx = gui.x - slideScrubStartX;
+            if (!slideScrubMoved && MathF.Abs(dx) >= 4f) slideScrubMoved = true;
+            if (slideScrubMoved)
+            {
+                float sens = shift ? 0.1f : (ctrl ? 1.0f : 0.4f);
+                float maxR = last.Clamp ? 100f : 500f;
+                float target = Math.Clamp(MathF.Round((slideScrubStartVal + dx * sens) * 10f) / 10f, -maxR, maxR);
+                if (MathF.Abs(target - last.Percent) >= 0.1f) ApplySlide(() => last.Percent = target);
+            }
+            if (!mouse.leftButton.isPressed)
+            {
+                if (!slideScrubMoved)
+                {
+                    slideTyping = true;
+                    slideTypeBuf.Set(last.Percent.ToString("0.#", CultureInfo.InvariantCulture));
+                }
+                slideScrubbing = false;
+                slideScrubMoved = false;
+            }
+            return;
+        }
+
+        if (!box.Contains(gui))
+        {
+            if (slideTyping && mouse.leftButton.wasPressedThisFrame) { slideTyping = false; slideTypeBuf.Clear(); }
+            return;
+        }
         InputShield.Claim(); // the game's mouse waits while over the box
+
+        // Right-click header resets position; right-click Amount resets to 0%.
+        if (mouse.rightButton.wasPressedThisFrame)
+        {
+            if (gui.y < box.y + Head) { ToolDragAssist.ResetPopupPosition(); return; }
+            if (Field(RowRect(box, 0)).Contains(gui)) { ApplySlide(() => last.Percent = 0f); return; }
+        }
+
+        // Scroll wheel over Amount row
+        float sy = mouse.scroll.ReadValue().y;
+        if (MathF.Abs(sy) > 0.01f && RowRect(box, 0).Contains(gui))
+        {
+            float maxR = last.Clamp ? 100f : 500f;
+            float nextPct = ToolPopupMath.StepFloat(last.Percent, 5f, 1f, 20f, shift, ctrl, sy > 0 ? 1 : -1, -maxR, maxR);
+            ApplySlide(() => last.Percent = nextPct);
+            return;
+        }
+
         if (!mouse.leftButton.wasPressedThisFrame) return;
-        if (gui.y < box.y + Head) { if (gui.x > box.xMax - 22) last = null; return; } // X
-        bool shift = Keyboard.current?.shiftKey.isPressed == true;
-        var before = (last.Percent, last.Even, last.Flip, last.Clamp);
+        if (CloseRect(box).Contains(gui)) { DismissPopup(); return; }
+        if (ResetRect(box).Contains(gui)) { ApplySlide(() => { last.Percent = 0f; last.Even = false; last.Flip = false; last.Clamp = true; }); return; }
+        if (gui.y < box.y + Head) { slideHeaderGrab = gui - box.position; return; }
+
         for (int i = 0; i < rows.Length; i++)
         {
             var row = RowRect(box, i);
             if (!row.Contains(gui)) continue;
-            var field = Field(row);
-            switch (i)
+            if (i == 0)
             {
-                case 0 when gui.x < field.x + 18: last.Percent -= shift ? 10 : 1; break;
-                case 0 when gui.x > field.xMax - 18: last.Percent += shift ? 10 : 1; break;
-                case 0: return;
-                case 1: last.Even = !last.Even; break;
-                case 2: last.Flip = !last.Flip; break;
-                case 3: last.Clamp = !last.Clamp; break;
+                var field = Field(row);
+                float maxR = last.Clamp ? 100f : 500f;
+                if (MinusRect(field).Contains(gui)) { ApplySlide(() => last.Percent = ToolPopupMath.StepFloat(last.Percent, 5f, 1f, 20f, shift, ctrl, -1, -maxR, maxR)); return; }
+                if (PlusRect(field).Contains(gui)) { ApplySlide(() => last.Percent = ToolPopupMath.StepFloat(last.Percent, 5f, 1f, 20f, shift, ctrl, 1, -maxR, maxR)); return; }
+                if (field.Contains(gui)) { slideScrubbing = true; slideScrubMoved = false; slideScrubStartX = gui.x; slideScrubStartVal = last.Percent; }
+                return;
             }
-            if (last.Clamp) last.Percent = Math.Clamp(last.Percent, -100, 100);
-            if (!Again()) (last.Percent, last.Even, last.Flip, last.Clamp) = before; // refused: the box keeps what the shape has
+            ApplySlide(() =>
+            {
+                if (i == 1) last.Even = !last.Even;
+                else if (i == 2) last.Flip = !last.Flip;
+                else last.Clamp = !last.Clamp;
+            });
             return;
         }
     }
 
-    static GUIStyle? style, label, value, title;
+    static GUIStyle? style, label, value, title, iconStyle;
 
     /// From DesignEditor.OnGUI: the amount by the mouse while sliding, the line-up guide, and the box after an edge slide.
     internal static void Draw()
     {
-        if (!Available) return;
+        if (!Available || Event.current?.type != EventType.Repaint || DrawingSheet.Capturing || PhotoShot.Capturing) return;
         if (sliding != null && Time.frameCount - seenFrame <= 2 && Mouse.current is { } mouse)
         {
-            style ??= new GUIStyle(GUI.skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            style ??= new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = SprocketGlTheme.Ink } };
             string text = $"{shownPercent:0.#} %  ·  {shownMm:0.#} mm"
                 + (typed.Length > 0 ? $"\ntyped {typed} %  (click or Enter)" : lineTo != null ? "\nlined up" : "");
             var p = mouse.position.ReadValue();
-            var rect = new Rect(p.x + 18, Screen.height - p.y + 14, 190, typed.Length > 0 || lineTo != null ? 44 : 26);
-            GUI.Box(rect, ""); GUI.Box(rect, ""); // twice: the skin's box is see-through
-            GUI.Label(rect, text, style);
+            var rect = new Rect(Math.Clamp(p.x + 18, 6, Math.Max(6, Screen.width - 216)), Math.Clamp(Screen.height - p.y + 14, 6, Math.Max(6, Screen.height - 52)), 210, typed.Length > 0 || lineTo != null ? 44 : 26);
+            if (SprocketGlTheme.BeginGlPass())
+            {
+                GL.PushMatrix();
+                try
+                {
+                    GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                    SprocketGlTheme.DrawQuad(rect, SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawQuad(new Rect(rect.x + 1f, rect.y + 1f, rect.width - 2f, 2f), SprocketGlTheme.Amber);
+                    SprocketGlTheme.DrawRectOutline(rect, SprocketGlTheme.Edge);
+                }
+                finally { GL.PopMatrix(); }
+            }
+            SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(rect, text, style));
             if (lineFrom is Vector3 a && lineTo is Vector3 b && Hotkeys.Current is { } e && Camera.main is { } camera && MeshSelection.TryMeshFrame(e, out var frame))
             {
                 var sa = camera.WorldToScreenPoint(frame.MultiplyPoint3x4(a));
                 var sb = camera.WorldToScreenPoint(frame.MultiplyPoint3x4(b));
-                if (sa.z > 0 && sb.z > 0) GeometryPreview.DrawScreenLines(new[] { (Vector2)sa, (Vector2)sb }, new Color(0.3f, 1f, 0.5f), 2);
+                if (sa.z > 0 && sb.z > 0) GeometryPreview.DrawScreenLines(new[] { (Vector2)sa, (Vector2)sb }, SprocketGlTheme.Amber, 2);
             }
         }
-        if (last == null) return;
-        label ??= new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.MiddleLeft };
-        value ??= new GUIStyle(label) { alignment = TextAnchor.MiddleCenter };
-        title ??= new GUIStyle(label) { fontStyle = FontStyle.Bold };
+        if (last == null || EditorModal.BlocksInput || RadialWheelMenu.Open) return;
+        label ??= new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.MiddleLeft, normal = { textColor = SprocketGlTheme.Ink } };
+        value ??= new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, normal = { textColor = SprocketGlTheme.Ink } };
+        title ??= new GUIStyle(label) { fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = SprocketGlTheme.Amber } };
+        iconStyle ??= new GUIStyle(label) { fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = SprocketGlTheme.Dim } };
+
         var box = Box();
-        GUI.Box(box, ""); GUI.Box(box, "");
-        GUI.Label(new Rect(box.x + 8, box.y, box.width - 32, Head), "Edge slide" + (DesignEditor.Instance?.IsBusy == true ? "  ..." : ""), title);
-        GUI.Label(new Rect(box.xMax - 20, box.y, 16, Head), "x", title);
-        for (int i = 0; i < rows.Length; i++)
+        var closeR = CloseRect(box);
+        var resetR = ResetRect(box);
+        Vector2 gm = new(-1000f, -1000f);
+        if (Mouse.current is { } mm) { var mp = mm.position.ReadValue(); gm = new Vector2(mp.x, Screen.height - mp.y); }
+
+        if (SprocketGlTheme.BeginGlPass())
         {
-            var row = RowRect(box, i);
-            if (i == 0)
+            GL.PushMatrix();
+            try
             {
-                var field = Field(row);
-                GUI.Label(row, "Amount (%)", label);
-                GUI.Box(field, "");
-                GUI.Label(new Rect(field.x + 4, field.y, 14, field.height), "-", value);
-                GUI.Label(field, last.Percent.ToString("0.#", CultureInfo.InvariantCulture), value);
-                GUI.Label(new Rect(field.xMax - 18, field.y, 14, field.height), "+", value);
-                continue;
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                SprocketGlTheme.DrawQuad(box, SprocketGlTheme.Back);
+                SprocketGlTheme.DrawQuad(new Rect(box.x + 1f, box.y + 1f, box.width - 2f, 2f), SprocketGlTheme.Amber);
+                SprocketGlTheme.DrawQuad(new Rect(box.x + Pad, box.y + Head, box.width - Pad * 2, 1f), SprocketGlTheme.Edge);
+                if (closeR.Contains(gm)) SprocketGlTheme.DrawQuad(closeR, SprocketGlTheme.Hover);
+                if (resetR.Contains(gm)) SprocketGlTheme.DrawQuad(resetR, SprocketGlTheme.Hover);
+                SprocketGlTheme.DrawRectOutline(box, SprocketGlTheme.Edge);
+
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var row = RowRect(box, i);
+                    if (i == 0)
+                    {
+                        var field = Field(row);
+                        float norm = ToolPopupMath.Normalized01(last.Percent, -100f, 100f);
+                        SprocketGlTheme.DrawScrubber(field, norm, field.Contains(gm), slideScrubbing, slideTyping,
+                            MinusRect(field).Contains(gm), PlusRect(field).Contains(gm));
+                        continue;
+                    }
+                    if (row.Contains(gm)) SprocketGlTheme.DrawQuad(row, new Color(1f, 1f, 1f, 0.05f));
+                    bool on = i switch { 1 => last.Even, 2 => last.Flip, _ => last.Clamp };
+                    var chk = new Rect(row.x, row.y + 4f, 16f, 16f);
+                    SprocketGlTheme.DrawQuad(chk, on ? SprocketGlTheme.Amber : SprocketGlTheme.Field);
+                    SprocketGlTheme.DrawRectOutline(chk, on ? SprocketGlTheme.Amber : SprocketGlTheme.Edge);
+                }
             }
-            bool on = i switch { 1 => last.Even, 2 => last.Flip, _ => last.Clamp };
-            GUI.Box(new Rect(row.x, row.y + 4, 16, 16), on ? "x" : "");
-            GUI.Label(new Rect(row.x + 24, row.y, row.width - 24, row.height), rows[i], label);
+            finally { GL.PopMatrix(); }
         }
+
+        SprocketGlTheme.WithCleanGuiColor(() =>
+        {
+            GUI.Label(new Rect(box.x + Pad, box.y + 2f, box.width - 62f, Head - 2f), "EDGE SLIDE" + (DesignEditor.Instance?.IsBusy == true ? "  ..." : ""), title);
+            iconStyle.normal.textColor = resetR.Contains(gm) ? SprocketGlTheme.Ink : SprocketGlTheme.Dim;
+            GUI.Label(resetR, "↺", iconStyle);
+            iconStyle.normal.textColor = closeR.Contains(gm) ? SprocketGlTheme.Ink : SprocketGlTheme.Dim;
+            GUI.Label(closeR, "×", iconStyle);
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var row = RowRect(box, i);
+                if (i == 0)
+                {
+                    var field = Field(row);
+                    GUI.Label(row, "Amount (%)", label);
+                    GUI.Label(MinusRect(field), "-", value);
+                    GUI.Label(field, slideTyping ? slideTypeBuf.Text + "|" : last.Percent.ToString("0.#", CultureInfo.InvariantCulture), value);
+                    GUI.Label(PlusRect(field), "+", value);
+                    continue;
+                }
+                GUI.Label(new Rect(row.x + 24f, row.y, row.width - 24f, row.height), rows[i], label);
+            }
+        });
     }
 
     // ---------- Loop cut, then slide ----------

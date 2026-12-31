@@ -77,7 +77,17 @@ static class SmoothSplitTests
         foreach(int n in new[]{2,4,16})
         {
             int target=0; var c=faces[target]; var scope=new HashSet<int>{target};
-            var local=EdgeSubdivision.Split(p,faces,new[]{(c[0],c[1])},n,scope);
+            // Default keepNeighboursIntact = true: ONLY the selected face is split; ZERO neighbour faces are removed or modified!
+            var localIntact=EdgeSubdivision.Split(p,faces,new[]{(c[0],c[1])},n,scope);
+            Valid(p,faces,localIntact,true);
+            Check(localIntact.Remove.Count==1 && localIntact.Remove[0]==target,"default scoped split removes ONLY the selected face, never touching neighbours");
+            Check(localIntact.Add.All(f=>f.Source==target),"default scoped split adds faces ONLY for the selected face");
+            var intactCoords=p.Concat(localIntact.Points.Select(v=>v.P)).ToArray();
+            Check(localIntact.Add.All(f=>!MeshPlans.ZeroNormal(intactCoords[f.Corners[0]],intactCoords[f.Corners[1]],intactCoords[f.Corners[2]])),
+                "intact-neighbour split has zero degenerate normals");
+
+            // Legacy keepNeighboursIntact = false path still works when explicitly requested.
+            var local=EdgeSubdivision.Split(p,faces,new[]{(c[0],c[1])},n,scope,keepNeighboursIntact:false);
             Check(local.Why==null && MeshPlans.Check(p,faces,local)==null,"local split stays closed without propagating cuts");
             var coords=p.Concat(local.Points.Select(v=>v.P)).ToArray();
             var newTarget=local.Add.Where(f=>f.Source==target).ToList();
@@ -102,6 +112,33 @@ static class SmoothSplitTests
             Check(!SplitFaceSelection.Matches(c.Select(v=>p[v]).ToArray(),saved),"undo does not accidentally select the original face");
             Check(SplitFaceSelection.Matches(saved[0].Reverse().ToArray(),saved),"selection survives recreated or reversed face ordering");
             Check(!SplitFaceSelection.Matches(saved[0].Select(v=>v+new Vector3(.01f,0,0)).ToArray(),saved),"edited geometry invalidates stale selection");
+        }
+        // 3x3 quad grid: select ONLY center face (index 4) and split into 2, 3, 4 sections in both directions A & B
+        {
+            var gPos = new List<Vector3>();
+            for (int y = 0; y <= 3; y++)
+                for (int x = 0; x <= 3; x++)
+                    gPos.Add(new Vector3(x, y, 0));
+            var gFaces = new List<int[]>();
+            for (int y = 0; y < 3; y++)
+                for (int x = 0; x < 3; x++)
+                {
+                    int i0 = y * 4 + x;
+                    gFaces.Add(new[] { i0, i0 + 1, i0 + 5, i0 + 4 });
+                }
+            var center = gFaces[4];
+            var centerScope = new HashSet<int> { 4 };
+            foreach (int dir in new[] { 0, 1 })
+                foreach (int sec in new[] { 2, 3, 4 })
+                {
+                    var plan = EdgeSubdivision.Split(gPos, gFaces, new[] { (center[dir], center[(dir + 1) % 4]) }, sec, centerScope);
+                    Valid(gPos, gFaces, plan, closed: false);
+                    Check(plan.Remove.Count == 1 && plan.Remove[0] == 4, $"3x3 center split (dir={dir}, sec={sec}) touches ZERO neighbours");
+                    Check(plan.Add.All(f => f.Source == 4), $"3x3 center split (dir={dir}, sec={sec}) only emits faces for center");
+                    var allCoords = gPos.Concat(plan.Points.Select(v => v.P)).ToArray();
+                    Check(plan.Add.All(f => !MeshPlans.ZeroNormal(allCoords[f.Corners[0]], allCoords[f.Corners[1]], allCoords[f.Corners[2]])),
+                        $"3x3 center split (dir={dir}, sec={sec}) has zero degenerate normals");
+                }
         }
         var triangleGrid=EdgeSubdivision.Split(triP,triF,new[]{(0,1)},5);
         Check(triangleGrid.Add.Count==25,"triangle terminates with an even triangular grid instead of an apex fan");

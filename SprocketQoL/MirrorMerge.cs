@@ -47,12 +47,30 @@ public static class RotationSnap
     /// From DesignEditor.OnGUI: the angle beside the mouse while a turn is under way (the rotate calls come every frame).
     internal static void DrawAngle()
     {
-        if (Time.unscaledTime - shownAt > 0.2f || !(Plugin.RotationAngle?.Value ?? true) || UnityEngine.InputSystem.Mouse.current is not { } mouse) return;
-        style ??= new GUIStyle(GUI.skin.label) { fontSize = 15, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+        if (Event.current?.type != EventType.Repaint || Time.unscaledTime - shownAt > 0.2f || !(Plugin.RotationAngle?.Value ?? true)
+            || UnityEngine.InputSystem.Mouse.current is not { } mouse) return;
+        style ??= new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = SprocketGlTheme.Ink } };
+        float snap = Plugin.RotationSnap?.Value ?? 0f;
+        string text = snap > 0f ? $"{angle:0.##}° (Snap {snap:0.##}°)" : $"{angle:0.##}°";
+        float width = Math.Max(78f, text.Length * 8.2f + 18f);
         var p = mouse.position.ReadValue();
-        var box = new Rect(p.x + 18, Screen.height - p.y + 14, 86, 26);
-        GUI.Box(box, ""); GUI.Box(box, ""); // twice: the skin's box is see-through
-        GUI.Label(box, $"{angle:0.##}°", style);
+        var box = new Rect(p.x + 18f, Screen.height - p.y + 14f, width, 24f);
+        if (SprocketGlTheme.EnsureMaterial())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                if (SprocketGlTheme.BeginGlPass())
+                {
+                    SprocketGlTheme.DrawQuad(box, SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawQuad(new Rect(box.x + 1f, box.y + 1f, box.width - 2f, 2f), SprocketGlTheme.Amber);
+                    SprocketGlTheme.DrawRectOutline(box, SprocketGlTheme.Edge);
+                }
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(box, text, style));
     }
 }
 

@@ -33,6 +33,11 @@ public static class GearSpeeds
     static TransmissionEditor? pendingGearsRedraw;
     static string? predictionKey, predictionText;
 
+    sealed record Baseline(float TopSpeedKmh, float ReverseKmh, float PeakPowerKw, Dictionary<int, float> Milestones);
+    static Baseline? pinned;
+    static float lastTopKmh, lastRevKmh, lastPeakKw;
+    static Dictionary<int, float> lastMilestones = new();
+
     // After a change the panel isn't redrawn by itself: ask, so the numbers follow.
     // If the user is dragging a slider, defer redraw until the mouse button is released,
     // otherwise destroying the slider mid-drag aborts the drag and locks the slider.
@@ -85,6 +90,8 @@ public static class GearSpeeds
         redrawPanel = null;
         transmissionPanel = null;
         smoothed = null;
+        pinned = null;
+        lastMilestones = new();
     }
 
     static TransmissionEditor? transmissionPanel; // the transmission panel last drawn: the one whose Smooth gets pressed
@@ -194,6 +201,25 @@ public static class GearSpeeds
         }
         // The shared drawer accounts for the current inspector width.
         ui.InfoField(text, text.Split('\n').Length);
+        if (lastTopKmh > 0f || lastPeakKw > 0f)
+        {
+            var pinTip = new Tip(pinned == null ? "Pin baseline" : "Update baseline",
+                "Pin current top speed, power, and acceleration times so you can compare live deltas while tweaking gears, engine, or mass.");
+            ui.Button(pinned == null ? "Pin baseline" : "Update baseline", Ui.Callback(() => Ui.Guard(Title, () =>
+            {
+                pinned = new Baseline(lastTopKmh, lastRevKmh, lastPeakKw, new Dictionary<int, float>(lastMilestones));
+                redrawPanel?.Invoke();
+            })), pinTip);
+            if (pinned != null)
+            {
+                var clearTip = new Tip("Clear baseline", "Clear the pinned speed & acceleration comparison baseline.");
+                ui.Button("Clear baseline", Ui.Callback(() => Ui.Guard(Title, () =>
+                {
+                    pinned = null;
+                    redrawPanel?.Invoke();
+                })), clearTip);
+            }
+        }
     }
 
     static void SetFinalDrive(List<TrackAssembly> tracks, float value) => Ui.Guard("Final drive", () =>
@@ -316,14 +342,40 @@ public static class GearSpeeds
         var run = DriveSim.Accelerate(vehicle, cancel: cancel);
         float topKmh = top * 3.6f, step = topKmh > 45 ? 20 : 10;
         var parts = new List<string>();
+        var times = new Dictionary<int, float>();
         for (float kmh = step; kmh < topKmh * 0.97f; kmh += step)
         {
             int i = run.FindIndex(r => r.Speed * 3.6f >= kmh);
             if (i < 0) break;
             float t = run[i].Time;
+            times[(int)MathF.Round(kmh)] = t;
             parts.Add($"0-{kmh:0} km/h: {(t < 10 ? t.ToString("0.0") : t.ToString("0"))} s");
         }
+        lastMilestones = times;
         return parts.Count == 0 ? "Acceleration: too slow to time." : string.Join("  ·  ", parts);
+    }
+
+    static string FormatDelta()
+    {
+        if (pinned is not { } b) return "";
+        var items = new List<string>();
+        float dTop = lastTopKmh - b.TopSpeedKmh;
+        items.Add($"Top {(dTop >= 0 ? "+" : "")}{dTop:0.0} km/h");
+        if (b.ReverseKmh > 0f || lastRevKmh > 0f)
+        {
+            float dRev = lastRevKmh - b.ReverseKmh;
+            items.Add($"Rev {(dRev >= 0 ? "+" : "")}{dRev:0.0} km/h");
+        }
+        float dPow = lastPeakKw - b.PeakPowerKw;
+        if (MathF.Abs(dPow) >= 0.5f) items.Add($"Power {(dPow >= 0 ? "+" : "")}{dPow:0} kW");
+        // Show the highest common acceleration milestone delta (e.g. 0-40 km/h: -1.4 s)
+        int common = b.Milestones.Keys.Where(k => lastMilestones.ContainsKey(k)).DefaultIfEmpty(-1).Max();
+        if (common > 0)
+        {
+            float dt = lastMilestones[common] - b.Milestones[common];
+            items.Add($"0-{common}: {(dt >= 0 ? "+" : "")}{dt:0.0} s");
+        }
+        return "\nvs pinned: " + string.Join("  ·  ", items);
     }
 
     /// Each gear's top speed, solved where the drive settles (DriveSim.TopSpeed), the fastest of them, peak power under
@@ -342,6 +394,7 @@ public static class GearSpeeds
         bool fromSmooth = smoothed is { } s && s.Gears.Length == vehicle.Gears.Length
                           && s.Gears.Zip(vehicle.Gears).All(p => MathF.Abs(p.First / p.Second - 1) < 1e-4f);
         return predictionText + "\n" + (topSpeed > 0 ? Acceleration(vehicle, key, topSpeed) : "Can't get moving in any gear.") +
+               FormatDelta() +
                (fromSmooth ? "\n" + smoothed!.Value.Note : "") +
                "\nLevel ground, full throttle, automatic gears: the game's own drivetrain maths for this design, step by step.";
     }
@@ -398,17 +451,21 @@ public static class GearSpeeds
         if (reverse.Length > 0)
         {
             var back = DriveSim.TopSpeed(vehicle, reverse.Min());
+            lastRevKmh = back.Speed > 0 ? back.Speed * 3.6f : 0f;
             text.Append(back.Speed > 0 ? $"Reverse: {back.Speed * 3.6f:0.0} km/h\n" : "Reverse: can't move the vehicle\n");
         }
+        else lastRevKmh = 0f;
         int best = 0;
         for (int i = 1; i < gears.Length; i++) if (gears[i].Speed > gears[best].Speed) best = i;
         top = gears[best].Speed;
+        lastTopKmh = top > 0 ? top * 3.6f : 0f;
         if (top > 0)
             text.Append($"Top speed: {top * 3.6f:0.0} km/h in gear {best + 1} ({gears[best].EngineSpeed / Rads:0} rpm, track slip {gears[best].Slip / top * 100:0.0}%)\n");
         // The most power the engine gives below its rev limit (not the engine's rated figure at max revs).
         var e = vehicle.Engine;
         var (power, at) = Enumerable.Range(0, 201).Select(k => e.IdleSpeed + (e.RevLimit - e.IdleSpeed) * k / 200f)
             .Select(w => (Kw: e.FullThrottle(w) * w / 1000, Rpm: w / Rads)).MaxBy(x => x.Kw);
+        lastPeakKw = power;
         text.Append($"Usable peak power: {power:0} kW / {power * 1.341f:0} hp at {at:0} rpm");
         return text.ToString();
     }

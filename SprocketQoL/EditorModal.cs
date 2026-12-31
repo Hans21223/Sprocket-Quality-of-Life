@@ -4,5 +4,5 @@ namespace SprocketQoL;
 internal static class EditorModal
 {
     internal static bool BlocksInput => QolMenu.IsOpen || WorkshopLibrary.BlocksInput || CommandPalette.BlocksInput
-        || PartPatterns.BlocksInput || GameControlBindings.Capturing;
+        || PartPatterns.BlocksInput || DrawingStudio.BlocksInput || RadialWheelCustomizer.IsOpen || GameControlBindings.Capturing;
 }

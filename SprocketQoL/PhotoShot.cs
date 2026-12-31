@@ -26,6 +26,24 @@ internal static class PhotoShot
     /// While true nothing of the mod draws on screen (it would be in the photo).
     internal static bool Capturing => step >= 0;
 
+    internal static string PhotosFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "Sprocket", "Photos");
+
+    internal static void OpenPhotosFolder()
+    {
+        try
+        {
+            string dir = PhotosFolder;
+            Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"Open Photos folder failed: {ex.Message}");
+            DesignEditor.Instance?.Say("Could not open Photos folder: " + ex.Message, 5);
+        }
+    }
+
     internal static void Update()
     {
         try

@@ -285,5 +285,32 @@ internal static class QolPanel
         }
 
         public void EndSections() => folded = false;
+
+        public void Tabs(string[] labels, int active, Action<int> onSelect)
+        {
+            if (folded || labels == null || labels.Length == 0) return;
+            int clamped = Math.Clamp(active, 0, labels.Length - 1);
+            var row = Row("Tabs", 30);
+            var h = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            h.spacing = 4;
+            h.childControlWidth = true;
+            h.childControlHeight = true;
+            h.childForceExpandWidth = true;
+            h.childForceExpandHeight = true;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int idx = i;
+                bool isActive = i == clamped;
+                var tab = Make("Tab " + labels[i], row);
+                var image = tab.gameObject.AddComponent<Image>();
+                image.color = isActive ? new Color(0.85f, 0.6f, 0.25f) : new Color(0.18f, 0.19f, 0.21f);
+                var button = tab.gameObject.AddComponent<Button>();
+                button.targetGraphic = image;
+                button.onClick.AddListener(Keep(Ui.Callback(() => { onSelect(idx); dirty = true; })));
+                var t = Make("Label", tab); Stretch(t, 4, 4);
+                var txt = Text(t, labels[i], 14, isActive ? new Color(0.08f, 0.08f, 0.08f) : new Color(0.9f, 0.9f, 0.88f));
+                txt.alignment = TextAlignmentOptions.Center;
+            }
+        }
     }
 }

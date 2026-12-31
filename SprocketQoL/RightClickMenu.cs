@@ -28,13 +28,48 @@ public static class RightClickMenu
     static GUIStyle? labelStyle, keyStyle, titleStyle;
     const float Row = 22, Width = 290;
 
-    internal static bool Open => placed != null;
-    internal static void Close() { placed = null; pressedAt = null; }
+    internal static string LastActionLabel { get; private set; } = "";
+    static Action? lastAction;
 
-    /// From DesignEditor.Update while the editor runs: opens on Ctrl (or what Mod Options sets) + a right click that didn't
-    /// drag, runs a clicked item.
+    internal static void RecordLast(string label, Action run)
+    {
+        if (string.IsNullOrWhiteSpace(label) || run == null) return;
+        LastActionLabel = label;
+        lastAction = run;
+    }
+
+    internal static bool RepeatLast()
+    {
+        if (lastAction == null)
+        {
+            DesignEditor.Instance?.Say("No recent QoL action to repeat.", 3);
+            return false;
+        }
+        var run = lastAction;
+        string label = LastActionLabel;
+        Ui.Guard("Repeat last action", () =>
+        {
+            Plugin.ModLog.LogInfo($"Repeat last QoL action: {label}");
+            run();
+        });
+        return true;
+    }
+
+    internal static bool Open => placed != null || RadialWheelMenu.Open;
+    internal static void Close() { placed = null; pressedAt = null; RadialWheelMenu.Close(); }
+
+    /// From DesignEditor.Update while the editor runs: opens on Ctrl (or what Mod Options sets) + a click that didn't
+    /// drag, runs a clicked item (or delegates to the 2.0 Radial Wheel Menu when enabled).
     internal static void Update()
     {
+        if (RadialWheelCustomizer.IsOpen) { RadialWheelCustomizer.Update(); return; }
+        if (Plugin.QuickMenuStyle?.Value != "Classic List")
+        {
+            if (placed != null) { placed = null; pressedAt = null; }
+            RadialWheelMenu.Update();
+            return;
+        }
+        if (RadialWheelMenu.Open) RadialWheelMenu.Close();
         if (Mouse.current is not { } mouse) return;
         var p = mouse.position.ReadValue();
         var at = new Vector2(p.x, Screen.height - p.y);
@@ -48,6 +83,7 @@ public static class RightClickMenu
             Close();
             if (item == null) return;
             Plugin.ModLog.LogInfo($"Right-click menu: {item.Label}");
+            RecordLast(item.Label, item.Run);
             item.Run();
             return;
         }
@@ -68,14 +104,14 @@ public static class RightClickMenu
     internal static readonly string[] Holds = { "Ctrl", "Alt", "Shift", "Off" };
     internal static readonly string[] Buttons = { "Left", "Right", "Middle" };
 
-    static UnityEngine.InputSystem.Controls.ButtonControl TriggerButton(Mouse mouse) => (Plugin.MenuButton?.Value ?? "Left") switch
+    internal static UnityEngine.InputSystem.Controls.ButtonControl TriggerButton(Mouse mouse) => (Plugin.MenuButton?.Value ?? "Left") switch
     {
         "Right" => mouse.rightButton,
         "Middle" => mouse.middleButton,
         _ => mouse.leftButton,
     };
 
-    static bool Held() => Keyboard.current is { } keys && (Plugin.MenuOpens?.Value ?? "Ctrl") switch
+    internal static bool Held() => Keyboard.current is { } keys && (Plugin.MenuOpens?.Value ?? "Ctrl") switch
     {
         "Alt" => keys.altKey.isPressed,
         "Shift" => keys.shiftKey.isPressed,
@@ -87,7 +123,12 @@ public static class RightClickMenu
     /// in the 3D viewport, so opening the menu never alters selection underneath.
     static bool SuppressGameSelect()
     {
-        if (Open) return true;
+        if (Open || ToolDragAssist.PointerOverPopup || SlideAssist.PointerOverPopup || StatusPills.PointerOver || TurretPreview.PointerOver
+            || BridgeGizmo.PointerOver || BridgeGizmo.Dragging || ClothSession.PointerOver || BooleanSession.PointerOver
+            || KnifeBisectSession.PointerOver || CadGeneratorSessions.PointerOver || FlushMountSession.PointerOver
+            || ShrinkwrapSession.PointerOver || ReferenceBlueprints.PointerOver || FlushMountSession.Picking
+            || PartPaintStudio.SuppressSelect || PartPaintStudio.PointerOver || TransformOrientation.PointerOverHud || ViewportToolbar.PointerOver
+            || ScatterSession.PointerOver || PartPatterns.PointerOver) return true;
         if (EditorModal.BlocksInput || MeshTools.Typing() || Time.frameCount - Hotkeys.TransformFrame <= 2) return false;
         if (Mouse.current is not { } mouse || !Held()) return false;
         var btn = TriggerButton(mouse);
@@ -159,6 +200,22 @@ public static class RightClickMenu
         if (now.Editor.Pointer != opened.Editor.Pointer || now.Editor.Session != session || !now.Picked.SequenceEqual(opened.Picked))
         { now.Editor.Say("Selection changed — open the menu again."); return; }
         if (entry.When(now)) entry.Run(now); else now.Editor.Say(Unavailable(entry));
+    }
+
+    internal static void RunOriginMode(AddonEdits.OriginMode mode)
+    {
+        var s = CurrentSelection();
+        if (s == null || s.Editor.IsBusy) return;
+        if (mode == AddonEdits.OriginMode.WholeShapeBounds)
+        {
+            if (!OriginShape(s)) { s.Editor.Say("Select one editable structure first."); return; }
+        }
+        else if (!OriginPoints(s))
+        {
+            s.Editor.Say("Select an editable structure and some points, edges, or faces first.");
+            return;
+        }
+        SetOrigin(s, mode);
     }
 
     static void SetOrigin(Selection s, AddonEdits.OriginMode mode)
@@ -249,6 +306,38 @@ public static class RightClickMenu
         new("Mesh tools (QoL)", "Select linked flat faces", () => K("selectFlat"), Shape, _ => Keybinds.Press("selectFlat")),
         new("Mesh tools (QoL)", "Proportional editing on / off", () => K("proportional"), Shape, _ => Keybinds.Press("proportional")),
         new("Mesh tools (QoL)", "Fix mirror", None, Shape, s => MeshTools.FixMirror(s.Shape!)),
+        new("Mesh tools (QoL)", "Cycle gizmo orientation", () => K("gizmoSpace"), Always, _ => TransformOrientation.CycleSpace()),
+        new("Mesh tools (QoL)", "Set exact angle", None, Shape, s => MeshTools.SetExactAngle(s.Shape!)),
+        new("Mesh tools (QoL)", "Knife cut", () => K("knife"), Shape, s => KnifeBisectSession.StartKnife(s.Shape!)),
+        new("Mesh tools (QoL)", "Bisect plane cut", None, Shape, s => KnifeBisectSession.StartBisect(s.Shape!)),
+        new("Mesh tools (QoL)", "Symmetrize mesh (+X <-> -X)", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.Symmetrize)),
+        new("Mesh tools (QoL)", "Tris to quads", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.TrisToQuads)),
+        new("Mesh tools (QoL)", "Poke face", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.PokeFace)),
+        new("Mesh tools (QoL)", "Spin / Lathe", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.SpinLathe)),
+        new("Mesh tools (QoL)", "Tube / Pipe from edges", None, Shape, s => CadGeneratorSessions.StartTube(s.Shape!)),
+        new("Mesh tools (QoL)", "Shell / Spaced armour", None, Shape, s => CadGeneratorSessions.StartShell(s.Shape!)),
+        new("Mesh tools (QoL)", "3D RHA Weld Bead", None, Shape, s => CadGeneratorSessions.StartWeldBead(s.Shape!)),
+        new("Mesh tools (QoL)", "LoopTools: Relax", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.Relax)),
+        new("Mesh tools (QoL)", "LoopTools: Space", None, Shape, s => LoopAndSelectTools.RunSpace(s.Shape!)),
+        new("Mesh tools (QoL)", "LoopTools: Arc Bend", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.ArcBend)),
+        new("Mesh tools (QoL)", "Shortest path select", None, Shape, s => LoopAndSelectTools.RunShortestPath(s.Shape!)),
+        new("Mesh tools (QoL)", "Select edge ring", None, Shape, s => LoopAndSelectTools.RunEdgeRing(s.Shape!)),
+        new("Mesh tools (QoL)", "Region to boundary loop", None, Shape, s => LoopAndSelectTools.RunBoundaryLoop(s.Shape!)),
+        new("Mesh tools (QoL)", "Checker / Louvre select", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.CheckerSelect)),
+        new("Mesh tools (QoL)", "Grow selection", None, Shape, s => LoopAndSelectTools.RunGrow(s.Shape!)),
+        new("Mesh tools (QoL)", "Shrink selection", None, Shape, s => LoopAndSelectTools.RunShrink(s.Shape!)),
+        new("Mesh tools (QoL)", "Shrinkwrap / Surface project", None, Shape, s => ShrinkwrapSession.Start(s.Shape!)),
+        new("Object", "Flush-mount part to face", None, Part, s => FlushMountSession.Start(s.Editor)),
+        new("Object", "Cut Recess / Hole for This Part...", None, Part, s => ShapeTools.SpawnFittedCutterForPart(s.Active, launchBooleanRecess: true)),
+        new("Object", "Spawn Fitted Cutter Box", None, Part, s => ShapeTools.SpawnFittedCutterForPart(s.Active, launchBooleanRecess: false)),
+        new("Mesh tools (QoL)", "Cycle crease plate angle", () => "Alt+" + K("gizmoSpace"), Always, _ => TransformOrientation.CyclePlateCandidate()),
+        new("Mesh tools (QoL)", "Heal mesh (duplicates & zero-area)", None, Shape, s =>
+        {
+            if (DesignEditor.Instance is { } de && !de.HealStructureMeshInPlace(s.Shape!, out _, out string? err) && !string.IsNullOrEmpty(err))
+                de.Say("Heal mesh: " + err, 5);
+        }),
+        new("View", "3D Reference Blueprints", None, Always, _ => ReferenceBlueprints.Open()),
+        new("View", "Paint Brush & Studio", () => K("paintBrush"), Always, _ => PartPaintStudio.Toggle()),
         new("View", "Front", () => K("front"), Always, _ => Keybinds.Press("front")),
         new("View", "Side", () => K("side"), Always, _ => Keybinds.Press("side")),
         new("View", "Top", () => K("top"), Always, _ => Keybinds.Press("top")),
@@ -258,7 +347,8 @@ public static class RightClickMenu
         new("View", "Show all hidden parts", () => K("showAllParts"), Always, _ => IsolateView.ShowAllWithFeedback()),
         new("View", "Shadows on / off", () => K("shadows"), Always, _ => Keybinds.Press("shadows")),
         new("View", "Fullbright on / off", () => K("fullbright"), Always, _ => Keybinds.Press("fullbright")),
-        new("View", "Drawing sheet", () => K("drawing"), Always, _ => Keybinds.Press("drawing")),
+        new("View", "Drawing Studio (live preview)", () => K("drawingStudio"), Always, _ => DrawingStudio.Open()),
+        new("View", "Drawing sheet (quick export)", () => K("drawing"), Always, _ => Keybinds.Press("drawing")),
         new("View", "OBJ export / import", () => K("obj"), Always, _ => Keybinds.Press("obj")),
     };
 
@@ -332,25 +422,46 @@ public static class RightClickMenu
     /// From DesignEditor.OnGUI.
     internal static void Draw()
     {
+        if (RadialWheelCustomizer.IsOpen) { RadialWheelCustomizer.Draw(); return; }
+        if (RadialWheelMenu.Open) { RadialWheelMenu.Draw(); return; }
         if (placed == null) return;
-        labelStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.MiddleLeft };
-        if (keyStyle == null) { keyStyle = new GUIStyle(labelStyle) { alignment = TextAnchor.MiddleRight }; keyStyle.normal.textColor = new Color(0.68f, 0.68f, 0.68f); }
-        titleStyle ??= new GUIStyle(labelStyle) { fontStyle = FontStyle.Bold };
-        GUI.Box(box, ""); GUI.Box(box, ""); // twice: the skin's box is see-through
+        labelStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.MiddleLeft, normal = { textColor = SprocketGlTheme.Ink } };
+        if (keyStyle == null) { keyStyle = new GUIStyle(labelStyle) { alignment = TextAnchor.MiddleRight }; keyStyle.normal.textColor = SprocketGlTheme.Dim; }
+        titleStyle ??= new GUIStyle(labelStyle) { fontStyle = FontStyle.Bold, normal = { textColor = SprocketGlTheme.Amber } };
         var m = Mouse.current?.position.ReadValue() ?? Vector2.zero;
         var mouse = new Vector2(m.x, Screen.height - m.y);
-        foreach (var row in placed)
+        if (Event.current?.type == EventType.Repaint && SprocketGlTheme.EnsureMaterial())
         {
-            var r = row.Rect;
-            if (row.Title != null) { GUI.Label(new Rect(r.x + 8, r.y, r.width - 16, r.height), row.Title, titleStyle); continue; }
-            if (r.Contains(mouse)) GUI.Box(r, "");
-            var item = row.Item!;
-            var color = GUI.color;
-            if (!item.Enabled) GUI.color = new Color(color.r, color.g, color.b, color.a * 0.45f);
-            GUI.Label(new Rect(r.x + 18, r.y, r.width - 28, r.height), item.Label, labelStyle);
-            if (item.Key.Length > 0) GUI.Label(new Rect(r.x + 18, r.y, r.width - 28, r.height), item.Key, keyStyle);
-            GUI.color = color;
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                if (SprocketGlTheme.BeginGlPass())
+                {
+                    SprocketGlTheme.DrawQuad(box, SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawRectOutline(box, SprocketGlTheme.Edge);
+                    foreach (var row in placed)
+                    {
+                        if (row.Title != null || !row.Rect.Contains(mouse)) continue;
+                        SprocketGlTheme.DrawQuad(row.Rect, SprocketGlTheme.Hover);
+                        SprocketGlTheme.DrawQuad(new Rect(row.Rect.x + 1f, row.Rect.y + 3f, 2f, row.Rect.height - 6f), SprocketGlTheme.Amber);
+                    }
+                }
+            }
+            finally { GL.PopMatrix(); }
         }
+        SprocketGlTheme.WithCleanGuiColor(() =>
+        {
+            foreach (var row in placed)
+            {
+                var r = row.Rect;
+                if (row.Title != null) { GUI.Label(new Rect(r.x + 8, r.y, r.width - 16, r.height), row.Title, titleStyle); continue; }
+                var item = row.Item!;
+                GUI.color = item.Enabled ? Color.white : new Color(1f, 1f, 1f, 0.45f);
+                GUI.Label(new Rect(r.x + 18, r.y, r.width - 28, r.height), item.Label, labelStyle);
+                if (item.Key.Length > 0) GUI.Label(new Rect(r.x + 18, r.y, r.width - 28, r.height), item.Key, keyStyle);
+            }
+        });
     }
 
     // ---------- the game's actions, tapped ----------
@@ -358,7 +469,7 @@ public static class RightClickMenu
     static (string Action, int Frame)? tap;
 
     /// The game's action as if its key was tapped next frame: down that frame, up the one after.
-    static void Tap(string action) => tap = (action, Time.frameCount + 1);
+    internal static void Tap(string action) => tap = (action, Time.frameCount + 1);
 
     static void Answer(string action, GameInputState state, ref bool result)
     {

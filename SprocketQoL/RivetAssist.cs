@@ -661,10 +661,17 @@ internal static class RivetAssist
             float maxY = MathF.Max(bs.y, boxCurrent.y);
 
             var guiRect = new Rect(minX, Screen.height - maxY, MathF.Max(1f, maxX - minX), MathF.Max(1f, maxY - minY));
-            var prevColor = GUI.color;
-            GUI.color = new Color(1f, 0.2f, 0.2f, 0.28f);
-            GUI.Box(guiRect, GUIContent.none);
-            GUI.color = prevColor;
+            if (SprocketGlTheme.EnsureMaterial())
+            {
+                GL.PushMatrix();
+                try
+                {
+                    GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                    if (SprocketGlTheme.BeginGlPass())
+                        SprocketGlTheme.DrawQuad(guiRect, new Color(0.92f, 0.25f, 0.22f, 0.22f));
+                }
+                finally { GL.PopMatrix(); }
+            }
 
             var bl = new Vector2(minX, minY);
             var br = new Vector2(maxX, minY);
@@ -689,13 +696,27 @@ internal static class RivetAssist
 
     static void DrawCursorBadge(Vector2 anchor, string text)
     {
-        badgeStyle ??= new GUIStyle(GUI.skin.box) { fontSize = 13, alignment = TextAnchor.MiddleCenter };
+        badgeStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 12, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = SprocketGlTheme.Ink } };
         float width = Math.Clamp(text.Length * 7.6f + 22f, 110f, 380f);
         float x = Math.Clamp(anchor.x + 16f, 6f, Math.Max(6f, Screen.width - width - 6f));
         float y = Math.Clamp(anchor.y + 14f, 6f, Math.Max(6f, Screen.height - 32f));
-        var rect = new Rect(x, y, width, 26f);
-        GUI.Box(rect, GUIContent.none);
-        GUI.Box(rect, text, badgeStyle);
+        var rect = new Rect(x, y, width, 24f);
+        if (SprocketGlTheme.EnsureMaterial())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                if (SprocketGlTheme.BeginGlPass())
+                {
+                    SprocketGlTheme.DrawQuad(rect, SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawQuad(new Rect(rect.x + 1f, rect.y + 1f, rect.width - 2f, 2f), SprocketGlTheme.Amber);
+                    SprocketGlTheme.DrawRectOutline(rect, SprocketGlTheme.Edge);
+                }
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(rect, text, badgeStyle));
     }
 
     static void DrawDots(Camera cam, Matrix4x4 localToWorld, IReadOnlyList<N3> dots, Color tint)

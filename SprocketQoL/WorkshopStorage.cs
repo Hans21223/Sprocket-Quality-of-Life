@@ -319,11 +319,79 @@ public static class WorkshopStorage
                    && pin.ValueKind is JsonValueKind.True or JsonValueKind.False ? root.Deserialize<BackupNote>() : null;
         return note is { Name: not null, Operation: not null } && note.CreatedUtc != default ? note : throw new JsonException("workshop.json isn't a whole backup note");
     }
-    static string BlueprintName(string path)
+    internal static string TryReadBlueprintNameFast(string jsonOrPath, bool isPath = false)
     {
-        using var stream = File.OpenRead(path); using var document = JsonDocument.Parse(stream);
-        return document.RootElement.TryGetProperty("header", out var header) && header.TryGetProperty("name", out var name) ? name.GetString() ?? "Untitled design" : "Untitled design";
+        try
+        {
+            string head;
+            if (isPath)
+            {
+                using var stream = File.OpenRead(jsonOrPath);
+                var buf = new byte[(int)Math.Min(stream.Length, 4096)];
+                int got = 0;
+                while (got < buf.Length)
+                {
+                    int n = stream.Read(buf, got, buf.Length - got);
+                    if (n <= 0) break;
+                    got += n;
+                }
+                head = Encoding.UTF8.GetString(buf, 0, got);
+            }
+            else
+            {
+                head = jsonOrPath.Length <= 4096 ? jsonOrPath : jsonOrPath[..4096];
+            }
+            int headerIdx = head.IndexOf("\"header\"", StringComparison.Ordinal);
+            if (headerIdx >= 0)
+            {
+                int nameIdx = head.IndexOf("\"name\"", headerIdx, StringComparison.Ordinal);
+                if (nameIdx >= 0)
+                {
+                    int colon = head.IndexOf(':', nameIdx + 6);
+                    if (colon >= 0)
+                    {
+                        int q1 = head.IndexOf('"', colon + 1);
+                        if (q1 >= 0)
+                        {
+                            int q2 = q1 + 1;
+                            while (q2 < head.Length)
+                            {
+                                if (head[q2] == '\\') { q2 += 2; continue; }
+                                if (head[q2] == '"') break;
+                                q2++;
+                            }
+                            if (q2 < head.Length)
+                            {
+                                string raw = head[(q1 + 1)..q2];
+                                string decoded = raw.Contains('\\')
+                                    ? JsonSerializer.Deserialize<string>("\"" + raw + "\"") ?? raw
+                                    : raw;
+                                if (!string.IsNullOrWhiteSpace(decoded)) return decoded;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+        try
+        {
+            using var document = isPath ? JsonDocument.Parse(File.OpenRead(jsonOrPath)) : JsonDocument.Parse(jsonOrPath);
+            return document.RootElement.TryGetProperty("header", out var header) && header.TryGetProperty("name", out var name)
+                ? name.GetString() ?? "Untitled design"
+                : "Untitled design";
+        }
+        catch { return "Untitled design"; }
     }
+
+    internal static void WriteBackupNote(string dir, string vehicleName, string operation, bool pinned = false)
+    {
+        AtomicWrite(Path.Combine(dir, "workshop.json"),
+            JsonSerializer.Serialize(new BackupNote(string.IsNullOrWhiteSpace(vehicleName) ? "Untitled design" : vehicleName,
+                string.IsNullOrWhiteSpace(operation) ? "QoL edit" : operation, DateTime.UtcNow, pinned), Json));
+    }
+
+    static string BlueprintName(string path) => TryReadBlueprintNameFast(path, isPath: true);
     static JsonObject ValidateBlueprint(string json)
     {
         var node = JsonNode.Parse(json)?.AsObject() ?? throw new FormatException("Invalid design snapshot.");

@@ -3,10 +3,15 @@ using System.Numerics;
 namespace SprocketQoL;
 
 /// Blender-style cloth drape: a flat sheet of points falls under gravity onto solid triangles (the vehicle's shapes) and
-/// settles, held together by springs along its sides, across its cells and over every second point (bending), the usual
-/// position-based way. A point that lands stays put (friction), and nothing goes below `floor`. Pure maths.
+/// oriented capsules (barrels, roadwheels) and settles, held together by springs along its sides, across its cells and
+/// over every second point (bending), the usual position-based way. Supports pinned anchor vertices (0.000 mm drift),
+/// custom polygon active masks, slack/wrinkle rest-length scaling, wind, and live streaming callbacks. Pure maths.
 public static class Cloth
 {
+    public readonly record struct Capsule(Vector3 A, Vector3 B, float Radius);
+
+    public enum DrapeCommand { Continue = 0, FreezeNow = 1, Cancel = 2 }
+
     public sealed record Result(Vector3[] Points, int Columns, int Rows, int Steps, bool Settled);
 
     const float Step = 1 / 60f, Gravity = 9.81f, Damping = 0.985f;
@@ -16,66 +21,128 @@ public static class Cloth
     public static (int Columns, int Rows) Size(float width, float length, float cell) =>
         (Math.Clamp((int)MathF.Round(width / cell) + 1, 2, 160), Math.Clamp((int)MathF.Round(length / cell) + 1, 2, 160));
 
-    /// The sheet starts flat: `corner`, then `across` (its columns) and `along` (its rows), points about `cell` apart.
-    /// `gap`: how far it rests above what it lands on; `bend`: how hard it resists bending (0.15 drapes like canvas).
+    /// Cloth 2.0 drape: backwards-compatible with 1.x callers (all 2.0 parameters have defaults), plus supports
+    /// oriented capsules, 0-drift pinned vertices, custom polygon active masks, slack (>1.0 for realistic wrinkles/folds),
+    /// wind, clamped anti-spike lift rounds, and streaming callbacks.
     public static Result Drape(Vector3 corner, Vector3 across, Vector3 along, float cell, IReadOnlyList<(Vector3 A, Vector3 B, Vector3 C)> solid,
-                               float floor, float gap = 0.015f, int maxSteps = 900, float bend = 0.15f)
+                               float floor, float gap = 0.015f, int maxSteps = 900, float bend = 0.15f,
+                               IReadOnlyList<Capsule>? capsules = null, bool[]? pinned = null, bool[]? activeMask = null,
+                               float slack = 1f, Vector3 wind = default, Func<Vector3[], int, DrapeCommand>? onStep = null)
     {
         var (cols, rows) = Size(across.Length(), along.Length(), cell);
         int n = cols * rows;
         var p = new Vector3[n];
         for (int j = 0; j < rows; j++)
-            for (int i = 0; i < cols; i++) p[j * cols + i] = corner + across * (i / (cols - 1f)) + along * (j / (rows - 1f));
+            for (int i = 0; i < cols; i++)
+                p[j * cols + i] = corner + across * (i / (cols - 1f)) + along * (j / (rows - 1f));
+
+        bool IsPinned(int k) => pinned != null && (uint)k < (uint)pinned.Length && pinned[k];
+        bool IsActive(int k) => activeMask == null || (uint)k >= (uint)activeMask.Length || activeMask[k];
+
+        var pinPos = new Vector3[n];
+        Array.Copy(p, pinPos, n);
+
+        float slackScale = float.IsFinite(slack) ? Math.Clamp(slack, 1f, 1.45f) : 1f;
+        // Subtle deterministic micro-jitter when slack > 1 so wrinkles buckle naturally instead of staying flat.
+        if (slackScale > 1.0001f)
+        {
+            for (int k = 0; k < n; k++)
+            {
+                if (IsPinned(k) || !IsActive(k)) continue;
+                float hx = HashSigned(k * 3 + 1) * 1e-3f;
+                float hy = HashSigned(k * 3 + 2) * 1e-3f;
+                float hz = HashSigned(k * 3 + 3) * 1e-3f;
+                p[k] += new Vector3(hx, hy, hz);
+            }
+        }
+
         var prev = (Vector3[])p.Clone();
         var springs = new List<(int A, int B, float Length, float K)>();
-        void Spring(int a, int b, float k) => springs.Add((a, b, Vector3.Distance(p[a], p[b]), k));
+        void Spring(int a, int b, float k)
+        {
+            if (!IsActive(a) || !IsActive(b)) return;
+            bool pa = IsPinned(a), pb = IsPinned(b);
+            if (pa && pb) return;
+            float baseLen = Vector3.Distance(pinPos[a], pinPos[b]);
+            float restLen = slackScale > 1.0001f ? baseLen * slackScale : baseLen;
+            springs.Add((a, b, restLen, k));
+        }
+
         for (int j = 0; j < rows; j++)
             for (int i = 0; i < cols; i++)
             {
                 int a = j * cols + i;
                 if (i + 1 < cols) Spring(a, a + 1, 1);
                 if (j + 1 < rows) Spring(a, a + cols, 1);
-                if (i + 1 < cols && j + 1 < rows) { Spring(a, a + cols + 1, 1); Spring(a + 1, a + cols, 1); }
+                if (i + 1 < cols && j + 1 < rows) { Spring(a, a + cols + 1, 0.50f); Spring(a + 1, a + cols, 0.50f); }
                 if (i + 2 < cols) Spring(a, a + 2, bend);
                 if (j + 2 < rows) Spring(a, a + 2 * cols, bend);
             }
+
         var grid = new TriangleGrid(solid, Math.Max(cell * 2, 0.2f), gap);
-        var fall = new Vector3(0, -Gravity * Step * Step, 0);
+        var capList = capsules ?? Array.Empty<Capsule>();
+        var fall = (new Vector3(0, -Gravity, 0) + wind) * (Step * Step);
         var start = new Vector3[n];
         var touching = new bool[n];
-        // Points out of the solid and off the floor; a point that touches slides along the face (the springs need that
-        // to drape it over an edge).
+
+        // Points out of the solid, capsules, and off the floor; pinned and inactive vertices are untouched.
         void Collide()
         {
             for (int k = 0; k < n; k++)
             {
+                if (!IsActive(k) || IsPinned(k)) continue;
                 if (grid.Push(start[k], p[k], out var at)) { p[k] = at; touching[k] = true; }
+                for (int c = 0; c < capList.Count; c++)
+                {
+                    if (PushOutOfCapsule(start[k], p[k], capList[c], gap, out var pushed))
+                    {
+                        p[k] = pushed;
+                        touching[k] = true;
+                    }
+                }
                 if (p[k].Y < floor + gap) { p[k].Y = floor + gap; touching[k] = true; }
             }
         }
-        // Points along the edges of what it lands on (corners included, half a cell apart), filed by grid cell: one poking
-        // up between the sheet's points (an edge, a handle, a periscope) lifts the cloth over it, as Blender's cloth keeps
-        // its faces, not only its points, off what it covers.
+
+        // Points along the edges of what it lands on (corners included, half a cell apart), filed by grid cell.
+        // Broad-phase filter by cloth XZ envelope so distant parts on 800-part tanks are skipped.
         float size = Math.Max(cell * 2, 0.2f), reach = Math.Max(cell, gap);
+        float envPad = MathF.Max(across.Length(), along.Length()) + 0.5f;
+        var c01 = corner + across;
+        var c10 = corner + along;
+        var c11 = corner + across + along;
+        float envMinX = MathF.Min(MathF.Min(corner.X, c01.X), MathF.Min(c10.X, c11.X)) - envPad;
+        float envMaxX = MathF.Max(MathF.Max(corner.X, c01.X), MathF.Max(c10.X, c11.X)) + envPad;
+        float envMinZ = MathF.Min(MathF.Min(corner.Z, c01.Z), MathF.Min(c10.Z, c11.Z)) - envPad;
+        float envMaxZ = MathF.Max(MathF.Max(corner.Z, c01.Z), MathF.Max(c10.Z, c11.Z)) + envPad;
         (int, int, int) CellOf(Vector3 q) => ((int)MathF.Floor(q.X / size), (int)MathF.Floor(q.Y / size), (int)MathF.Floor(q.Z / size));
         var corners = new List<Vector3>();
         var filed = new Dictionary<(int, int, int), List<int>>();
         foreach (var (ta, tb, tc) in solid)
+        {
+            float tMinX = MathF.Min(ta.X, MathF.Min(tb.X, tc.X));
+            float tMaxX = MathF.Max(ta.X, MathF.Max(tb.X, tc.X));
+            if (tMaxX < envMinX || tMinX > envMaxX) continue;
+            float tMinZ = MathF.Min(ta.Z, MathF.Min(tb.Z, tc.Z));
+            float tMaxZ = MathF.Max(ta.Z, MathF.Max(tb.Z, tc.Z));
+            if (tMaxZ < envMinZ || tMinZ > envMaxZ) continue;
             foreach (var (u, w) in new[] { (ta, tb), (tb, tc), (tc, ta) })
             {
                 int parts = Math.Max(1, (int)MathF.Ceiling(Vector3.Distance(u, w) / (cell / 2)));
                 for (int s = 0; s < parts; s++)
                 {
-                    var q = Vector3.Lerp(u, w, s / (float)parts); // the edge's far end is the next edge's start
+                    var q = Vector3.Lerp(u, w, s / (float)parts);
                     (filed.TryGetValue(CellOf(q), out var l) ? l : filed[CellOf(q)] = new()).Add(corners.Count);
                     corners.Add(q);
                 }
             }
-        float outward = Vector3.Cross(across, along).Y >= 0 ? 1 : -1; // the sheet's outer side: up, as it starts
-        // Each corner's nearest spot on the cloth within reach: a cloth triangle and the spot's share of its points.
+        }
+
+        float outward = Vector3.Cross(across, along).Y >= 0 ? 1 : -1;
         var nearest = new (float Distance, int X, int Y, int Z, Vector3 W)[corners.Count];
         void Nearest(int x, int y, int z)
         {
+            if (!IsActive(x) || !IsActive(y) || !IsActive(z)) return;
             var (e1, e2) = (p[y] - p[x], p[z] - p[x]);
             var (lo, hi) = (CellOf(Vector3.Min(p[x], Vector3.Min(p[y], p[z])) - new Vector3(reach)), CellOf(Vector3.Max(p[x], Vector3.Max(p[y], p[z])) + new Vector3(reach)));
             for (int cx = lo.Item1; cx <= hi.Item1; cx++)
@@ -89,11 +156,24 @@ public static class Cloth
                                 if (distance < nearest[i].Distance) nearest[i] = (distance, x, y, z, w);
                             }
         }
+
         bool Border(int k) => k < cols || k >= n - cols || k % cols == 0 || k % cols == cols - 1;
-        var lift = new Vector3[n]; // each point's largest lift this round (several corners share a point: no adding up)
-        // A corner out past its nearest spot on the cloth, or less than `gap` inside it: that spot is raised `gap` clear of
-        // it, each of its points by its share. The nearest spot, not the triangle straight below: over a fold between two
-        // triangles (a cell tented over a periscope) the corner lies straight below neither, and the fold itself rises.
+        var lift = new Vector3[n];
+        float maxLift = 1.25f * Math.Max(cell, 0.01f);
+        float maxLiftSq = maxLift * maxLift;
+
+        void Raise(int k, Vector3 by)
+        {
+            if (IsPinned(k) || !IsActive(k)) return;
+            float lenSq = by.LengthSquared();
+            if (lenSq > maxLiftSq)
+            {
+                by *= maxLift / MathF.Sqrt(lenSq);
+                lenSq = maxLiftSq;
+            }
+            if (lenSq > lift[k].LengthSquared()) lift[k] = by;
+        }
+
         void Lift(int i)
         {
             var (distance, x, y, z, w) = nearest[i];
@@ -102,8 +182,7 @@ public static class Cloth
             if (normal.LengthSquared() < 1e-14f) return;
             normal = Vector3.Normalize(normal);
             var r = corners[i] - (p[x] * w.X + p[y] * w.Y + p[z] * w.Z);
-            float side = Vector3.Dot(r, normal); // + out past the cloth, - inside it
-            // Beside the cloth rather than over or under it (past its border, or nearly in line with it): not to cover.
+            float side = Vector3.Dot(r, normal);
             if (Math.Abs(side) < 0.25f * distance ||
                 (w.X == 0 || w.Y == 0 || w.Z == 0) && (w.X == 0 || Border(x)) && (w.Y == 0 || Border(y)) && (w.Z == 0 || Border(z))) return;
             float s = (MathF.Sign(side) * distance + gap) / Vector3.Dot(w, w);
@@ -111,45 +190,83 @@ public static class Cloth
             var dir = distance > 1e-6f ? r * (MathF.Sign(side) / distance) : normal;
             Raise(x, dir * (s * w.X)); Raise(y, dir * (s * w.Y)); Raise(z, dir * (s * w.Z));
         }
-        void Raise(int k, Vector3 by) { if (by.LengthSquared() > lift[k].LengthSquared()) lift[k] = by; }
-        void Springs()
+
+        void Springs(bool reverse = false)
         {
-            foreach (var (a, b, length, stiff) in springs)
+            int count = springs.Count;
+            for (int idx = 0; idx < count; idx++)
             {
+                var (a, b, length, stiff) = springs[reverse ? count - 1 - idx : idx];
                 var d = p[b] - p[a];
                 float len = d.Length();
                 if (len < 1e-9f) continue;
-                var fix = d * ((len - length) / len * 0.5f * stiff);
-                p[a] += fix; p[b] -= fix;
+                bool pa = IsPinned(a), pb = IsPinned(b);
+                if (pa && pb) continue;
+                var delta = d * ((len - length) / len * stiff);
+                if (pa) p[b] -= delta;
+                else if (pb) p[a] += delta;
+                else { var half = delta * 0.5f; p[a] += half; p[b] -= half; }
             }
         }
+
+        void RestorePins()
+        {
+            if (pinned == null) return;
+            for (int k = 0; k < n; k++)
+                if (IsPinned(k)) p[k] = prev[k] = pinPos[k];
+        }
+
         int quiet = 0, step = 0;
+        bool frozenEarly = false;
         for (; step < maxSteps && quiet < QuietSteps; step++)
         {
+            if (onStep != null && (step & 3) == 0)
+            {
+                var cmd = onStep(p, step);
+                if (cmd == DrapeCommand.Cancel)
+                    return new Result(p, cols, rows, step, false);
+                if (cmd == DrapeCommand.FreezeNow)
+                {
+                    frozenEarly = true;
+                    break;
+                }
+            }
+
             Array.Copy(p, start, n);
             Array.Clear(touching);
-            for (int k = 0; k < n; k++) { var v = (p[k] - prev[k]) * Damping; prev[k] = p[k]; p[k] += v + fall; }
+            for (int k = 0; k < n; k++)
+            {
+                if (!IsActive(k) || IsPinned(k)) continue;
+                var v = (p[k] - prev[k]) * Damping;
+                prev[k] = p[k];
+                p[k] += v + fall;
+            }
             Collide();
             for (int it = 0; it < Iterations; it++)
             {
-                Springs();
-                Collide(); // springs and contacts solved together: over an edge, a spring pulls a touching point along the face
+                Springs((it & 1) != 0);
+                Collide();
             }
+            RestorePins();
+
             float moved = 0;
             for (int k = 0; k < n; k++)
             {
-                if (touching[k]) prev[k] = p[k] - (p[k] - start[k]) * (1 - Friction); // friction: most of its sliding speed goes
+                if (!IsActive(k) || IsPinned(k)) continue;
+                if (touching[k]) prev[k] = p[k] - (p[k] - start[k]) * (1 - Friction);
                 moved = Math.Max(moved, Vector3.Distance(p[k], start[k]));
             }
             quiet = moved < 5e-4f ? quiet + 1 : 0;
         }
-        // Once it has settled: lifted over what pokes out between its points, the springs evening the lifted cells out,
-        // a few rounds, lifting last so nothing pokes through.
-        for (int round = 0; round < LiftRounds; round++)
+
+        int rounds = frozenEarly ? 4 : LiftRounds;
+        for (int round = 0; round < rounds; round++)
         {
             Array.Copy(p, start, n);
             Springs();
             Collide();
+            RestorePins();
+            if (corners.Count == 0) continue;
             Array.Fill(nearest, (reach, -1, -1, -1, Vector3.Zero));
             for (int j = 0; j + 1 < rows; j++)
                 for (int i = 0; i + 1 < cols; i++)
@@ -160,9 +277,76 @@ public static class Cloth
                 }
             Array.Clear(lift);
             for (int i = 0; i < corners.Count; i++) Lift(i);
-            for (int k = 0; k < n; k++) p[k] += lift[k];
+            for (int k = 0; k < n; k++)
+                if (IsActive(k) && !IsPinned(k)) p[k] += lift[k];
+            // Re-enforce capsule clearance after lift so nothing gets lifted into a barrel/wheel.
+            if (capList.Count > 0)
+            {
+                for (int k = 0; k < n; k++)
+                {
+                    if (!IsActive(k) || IsPinned(k)) continue;
+                    for (int c = 0; c < capList.Count; c++)
+                        if (PushOutOfCapsule(start[k], p[k], capList[c], gap, out var pushed)) p[k] = pushed;
+                }
+            }
+            RestorePins();
         }
-        return new Result(p, cols, rows, step, quiet >= QuietSteps);
+        return new Result(p, cols, rows, step, !frozenEarly && quiet >= QuietSteps);
+    }
+
+    /// Pushes point `pt` outside oriented capsule `(A, B, Radius + gap)`. Returns true if pushed.
+    public static bool PushOutOfCapsule(Vector3 pt, Capsule cap, float gap, out Vector3 pushed)
+        => PushOutOfCapsule(pt, pt, cap, gap, out pushed);
+
+    /// Swept/side-preserving capsule push: prevents a vertex pulled by springs from flipping across
+    /// the capsule centerline onto the opposite side.
+    public static bool PushOutOfCapsule(Vector3 from, Vector3 to, Capsule cap, float gap, out Vector3 pushed)
+    {
+        pushed = to;
+        float minR = Math.Max(0f, cap.Radius) + Math.Max(0f, gap);
+        if (minR <= 1e-6f) return false;
+        var ab = cap.B - cap.A;
+        float abLenSq = ab.LengthSquared();
+
+        Vector3 ClosestOnAxis(Vector3 q)
+        {
+            float t = abLenSq > 1e-12f ? Math.Clamp(Vector3.Dot(q - cap.A, ab) / abLenSq, 0f, 1f) : 0f;
+            return cap.A + ab * t;
+        }
+
+        var closestTo = ClosestOnAxis(to);
+        var diffTo = to - closestTo;
+        float distSq = diffTo.LengthSquared();
+        var closestFrom = ClosestOnAxis(from);
+        var diffFrom = from - closestFrom;
+
+        // Also catch fast steps that jump straight across the capsule axis.
+        bool crossed = Vector3.Dot(diffFrom, diffTo) < 0f && diffFrom.LengthSquared() > 1e-10f;
+        if (distSq >= minR * minR && !crossed) return false;
+
+        Vector3 dir;
+        if (crossed || distSq < 1e-10f)
+        {
+            float fromLenSq = diffFrom.LengthSquared();
+            dir = fromLenSq > 1e-10f ? diffFrom / MathF.Sqrt(fromLenSq) : Vector3.UnitY;
+        }
+        else
+        {
+            dir = diffTo / MathF.Sqrt(distSq);
+        }
+        pushed = closestTo + dir * minR;
+        return true;
+    }
+
+    static float HashSigned(int seed)
+    {
+        unchecked
+        {
+            uint h = (uint)seed * 747796405u + 2891336453u;
+            h = ((h >> ((int)((h >> 28) + 4))) ^ h) * 277803737u;
+            h ^= h >> 22;
+            return (h & 0xFFFF) / 32767.5f - 1f;
+        }
     }
 
     const float Friction = 0.7f;
@@ -240,23 +424,20 @@ public static class Cloth
                             seen[i] = stamp;
                             var (a, e1, e2, n) = tris[i];
                             float df = Vector3.Dot(from - a, n), dt = Vector3.Dot(to - a, n);
-                            if (df < -gap || dt >= gap) continue; // started behind the face, or ends clear of it
-                            float t = df > gap ? (df - gap) / (df - dt) : 0; // when it comes within `gap`, or at once if it started there
+                            if (df < -gap || dt >= gap) continue;
+                            float t = df > gap ? (df - gap) / (df - dt) : 0;
                             var hit = Vector3.Lerp(from, to, t);
                             if (t >= best || !Over(hit - n * Vector3.Dot(hit - a, n) - a, e1, e2)) continue;
                             best = t;
-                            var end = Over(to - n * dt - a, e1, e2) ? to : hit; // slides on while still over the face
+                            var end = Over(to - n * dt - a, e1, e2) ? to : hit;
                             at = end + n * (gap - Vector3.Dot(end - a, n));
                         }
                     }
             return best < float.MaxValue;
         }
 
-        /// Whether point q (relative to a corner, in the triangle's plane) lies over the triangle.
         static bool Over(Vector3 q, Vector3 e1, Vector3 e2) => Weights(q, e1, e2) != null;
 
-        /// Point q's share of the triangle's three corners (its corner, then along e1, then along e2) when q (relative to the
-        /// first corner, in the triangle's plane) lies over the triangle; null when it doesn't.
         static Vector3? Weights(Vector3 q, Vector3 e1, Vector3 e2)
         {
             float d11 = Vector3.Dot(e1, e1), d12 = Vector3.Dot(e1, e2), d22 = Vector3.Dot(e2, e2), q1 = Vector3.Dot(q, e1), q2 = Vector3.Dot(q, e2);

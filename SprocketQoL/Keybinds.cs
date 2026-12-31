@@ -15,6 +15,7 @@ internal static class Keybinds
         new("menu", "Quality of Life", "QoL keys window", "F11"),
         new("workshop", "Quality of Life", "Open QoL Workshop", "Ctrl+Shift+Space"),
         new("commandSearch", "Quality of Life", "Search tools", "Ctrl+Space"),
+        new("paintBrush", "Quality of Life", "Paint Brush & Part Paint Studio", "Alt+P"),
         new("hotkeys", "Panels", "Toggle shortcuts box", "F1"),
         new("hideParts", "View", "Hide selected parts", "F2"),
         new("isolate", "View", "Isolate selected parts", "F3"),
@@ -23,7 +24,8 @@ internal static class Keybinds
         new("flashlight", "Lighting", "Flashlight", "F6"),
         new("fullbright", "Lighting", "Fullbright", "F7"),
         new("photo", "Capture", "High-res photo (Photo Mode)", "F8"),
-        new("drawing", "Capture", "Drawing sheet", "F9"),
+        new("drawingStudio", "Capture", "Drawing Studio", "F9"),
+        new("drawing", "Capture", "Drawing sheet (quick export)", "Shift+F9"),
         new("obj", "Models", "OBJ export / import menu", "F10"),
         new("front", "View", "Front view (Ctrl: rear)", "Numpad1"),
         new("side", "View", "Right view (Ctrl: left)", "Numpad3"),
@@ -33,13 +35,16 @@ internal static class Keybinds
         new("zoomIn", "View", "Orthographic zoom in", "NumpadPlus"),
         new("zoomOut", "View", "Orthographic zoom out", "NumpadMinus"),
         new("flatten", "Mesh", "Flatten", "P"),
+        new("knife", "Mesh", "Knife cut", "K"),
         new("loopCut", "Mesh", "Loop cut", "T"),
         new("inset", "Mesh", "Inset", "I"),
         new("extrudeNormal", "Mesh", "Extrude along normal", ""), // no default: the game's own extrude is E, with any modifier
         new("bevel", "Mesh", "Bevel", "V"),
+        new("repeatLast", "Mesh", "Repeat last quick-menu action", "Shift+R"),
         new("nextThickenEdge", "Mesh", "Cycle corner thicken edge", "Shift+E"),
         new("selectFlat", "Selection", "Select linked flat faces", "U"),
         new("proportional", "Selection", "Proportional editing", "O"),
+        new("gizmoSpace", "Selection", "Cycle gizmo orientation (Global/Local/Normal)", "Comma"),
         new("applyPrediction", "Mesh", "Apply prediction (hold)", "N"),
         new("cycleSelection", "Selection", "Cycle overlapping targets", "Alt+N"),
         new("cyclePrediction", "Mesh", "Cycle predicted targets", "Shift+N"),
@@ -70,6 +75,15 @@ internal static class Keybinds
             }
             parsed[b.Id] = Parse(entries[b.Id].Value);
         }
+        if (entries.TryGetValue("drawing", out var drawEntry) && entries.TryGetValue("drawingStudio", out var studioEntry)
+            && Same(drawEntry.Value, "F9") && Same(studioEntry.Value, "Shift+F9"))
+        {
+            studioEntry.Value = "F9";
+            drawEntry.Value = "Shift+F9";
+            parsed["drawingStudio"] = Parse(studioEntry.Value);
+            parsed["drawing"] = Parse(drawEntry.Value);
+            Plugin.ModLog.LogInfo("Keybinds: migrated Drawing Studio -> F9 and quick Drawing sheet -> Shift+F9");
+        }
         foreach (var b in All)
         {
             int where = b.Id == "menu" ? ModApi.Designer | ModApi.Gameplay | ModApi.MainMenu | ModApi.OtherMenu
@@ -79,7 +93,9 @@ internal static class Keybinds
             // A key changed in QoL's window before the API was installed carries over; a key rebound in the API's
             // window is QoL's from then on.
             var theirs = ModApi.KeyText(handle);
-            if (b.Id == "isolate" && Same(theirs, "NumpadDivide"))
+            if ((b.Id == "isolate" && Same(theirs, "NumpadDivide"))
+                || (b.Id == "drawingStudio" && Same(theirs, "Shift+F9"))
+                || (b.Id == "drawing" && Same(theirs, "F9")))
             {
                 ModApi.SetKeyText(handle, entries[b.Id].Value);
                 continue;
@@ -147,18 +163,24 @@ internal static class Keybinds
 
     internal static void Reset(string id) { if (All.FirstOrDefault(b => b.Id == id) is { } b) Set(id, b.Default); }
 
-    static (string Id, int Frame)? pressed; // a press from the right-click menu (ContextMenu), seen as the key next frame
+    static readonly HashSet<string> pressedIds = new();
+    static int pressedFrame = -1; // presses queued for next frame (multiple Press() calls in one frame all fire)
 
     /// Runs the action as if its key went down: next frame, so whichever tool reads the key sees it however its update
     /// is ordered against the menu's.
-    internal static void Press(string id) => pressed = (id, UnityEngine.Time.frameCount + 1);
+    internal static void Press(string id)
+    {
+        int next = UnityEngine.Time.frameCount + 1;
+        if (pressedFrame != next) { pressedIds.Clear(); pressedFrame = next; }
+        pressedIds.Add(id);
+    }
 
     /// The action's key went down this frame, with the modifiers it needs held (others may be held too: tools that
     /// read Ctrl as "the other way" check it themselves).
     internal static bool Pressed(string id)
     {
         if (SlideAssist.Sliding) return false; // digits and the numpad type the slide's amount then
-        if (pressed is { } p && p.Id == id && p.Frame == UnityEngine.Time.frameCount) return true;
+        if (pressedFrame == UnityEngine.Time.frameCount && pressedIds.Contains(id)) return true;
         if (api.TryGetValue(id, out var handle)) { Compare(); return ModApi.KeyPressed(handle); }
         if (!parsed.TryGetValue(id, out var k) || k.Key == Key.None || Keyboard.current is not { } keys) return false;
         try
@@ -167,6 +189,26 @@ internal static class Keybinds
         }
         catch (Exception) { return false; } // a key this keyboard doesn't have
         return (!k.Ctrl || keys.ctrlKey.isPressed) && (!k.Shift || keys.shiftKey.isPressed) && (!k.Alt || keys.altKey.isPressed);
+    }
+
+    /// Like Pressed(id), but rejects unrequested Ctrl/Shift/Alt modifiers so plain keys (e.g. K) never fire on Ctrl+K/Alt+K.
+    internal static bool PressedExact(string id)
+    {
+        if (SlideAssist.Sliding) return false;
+        if (pressedFrame == UnityEngine.Time.frameCount && pressedIds.Contains(id)) return true;
+        if (!parsed.TryGetValue(id, out var k) || k.Key == Key.None || Keyboard.current is not { } keys) return false;
+        if (api.TryGetValue(id, out var handle))
+        {
+            Compare();
+            if (!ModApi.KeyPressed(handle)) return false;
+            return keys.ctrlKey.isPressed == k.Ctrl && keys.shiftKey.isPressed == k.Shift && keys.altKey.isPressed == k.Alt;
+        }
+        try
+        {
+            if (!keys[k.Key].wasPressedThisFrame) return false;
+        }
+        catch (Exception) { return false; }
+        return keys.ctrlKey.isPressed == k.Ctrl && keys.shiftKey.isPressed == k.Shift && keys.altKey.isPressed == k.Alt;
     }
 
     /// Whether the action's own binding asks for Ctrl (then Ctrl can't also mean "the other way").

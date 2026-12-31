@@ -77,6 +77,68 @@ public static class PartPatternMath
         return roots.Aggregate(Vector3.Zero, (sum, id) => sum + matrices[id].Translation) / roots.Length;
     }
 
+    /// Computes the world-space bounding box size (metres) of `selected` parts for 1-click Auto-Fit Linear spacing.
+    public static (float SizeX, float SizeY, float SizeZ) AutoFitBoundsStep(string json, IReadOnlyCollection<int> selected)
+    {
+        var b = Conversion.Parse(json);
+        var objects = Conversion.Objects(b);
+        var matrices = Conversion.WorldMatrices(objects);
+        var blocks = b["blueprints"] as JsonArray;
+        var meshes = b["meshes"] as JsonArray;
+
+        var lo = new Vector3(float.MaxValue);
+        var hi = new Vector3(float.MinValue);
+        bool any = false;
+
+        foreach (int id in selected.Distinct())
+        {
+            if (!objects.TryGetValue(id, out var o) || !matrices.TryGetValue(id, out var w)) continue;
+            bool addedVerts = false;
+            if (blocks != null && meshes != null && o["structureBlueprintVuid"] is JsonValue sv && sv.TryGetValue<int>(out int blockId))
+            {
+                var blk = blocks.FirstOrDefault(x => x?["id"]?.GetValue<int>() == blockId);
+                if (blk?["blueprint"]?["bodyMeshVuid"] is JsonValue mv && mv.TryGetValue<int>(out int meshId))
+                {
+                    var meshNode = AddonEdits.MeshOf(meshes, meshId)?["mesh"] as JsonObject;
+                    if (meshNode?["vertices"] is JsonArray raw && raw.Count >= 3)
+                    {
+                        var shape = AddonEdits.Shape(o, w);
+                        for (int i = 0; i + 2 < raw.Count; i += 3)
+                        {
+                            var pt = Vector3.Transform(new Vector3(MeshCut.F(raw[i]), MeshCut.F(raw[i + 1]), MeshCut.F(raw[i + 2])), shape);
+                            lo = Vector3.Min(lo, pt);
+                            hi = Vector3.Max(hi, pt);
+                            addedVerts = true;
+                            any = true;
+                        }
+                    }
+                }
+            }
+            if (!addedVerts)
+            {
+                lo = Vector3.Min(lo, w.Translation);
+                hi = Vector3.Max(hi, w.Translation);
+                any = true;
+            }
+        }
+
+        if (!any) return (0.25f, 0.25f, 0.25f);
+        var size = hi - lo;
+        return (MathF.Max(0.05f, size.X), MathF.Max(0.05f, size.Y), MathF.Max(0.05f, size.Z));
+    }
+
+    /// World-space translation of the parent turret/hull of `selected` (or Vector3.Zero if attached to root).
+    public static Vector3 ParentPivot(string json, IReadOnlyCollection<int> selected)
+    {
+        var objects = Conversion.Objects(Conversion.Parse(json));
+        var matrices = Conversion.WorldMatrices(objects);
+        var chosen = selected.Where(objects.ContainsKey).ToHashSet();
+        int lastRoot = selected.LastOrDefault(id => chosen.Contains(id) && !chosen.Contains(Conversion.Id(objects[id], "pvuid")), -1);
+        if (lastRoot < 0) return Vector3.Zero;
+        int parent = Conversion.Id(objects[lastRoot], "pvuid");
+        return parent >= 0 && matrices.TryGetValue(parent, out var pm) ? pm.Translation : Vector3.Zero;
+    }
+
     public static Result Apply(string json, IReadOnlyCollection<int> selected, Options options)
     {
         var original = Conversion.Parse(json); var objects = Conversion.Objects(original);

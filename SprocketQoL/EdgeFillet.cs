@@ -7,7 +7,45 @@ namespace SprocketQoL;
 /// Plans only: an unsupported or oversized corner leaves the input untouched.
 public static class EdgeFillet
 {
-    public static MeshPlans.Rebuild Round(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges, float radius, int segments = 4, float supportSpacing = 0)
+    public static MeshPlans.Rebuild Round(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges,
+        float radius, int segments = 4, float supportSpacing = 0, bool clampOverlap = false)
+        => RoundWithInfo(pos, faces, edges, radius, segments, supportSpacing, clampOverlap, out _, out _);
+
+    public static MeshPlans.Rebuild RoundWithInfo(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges,
+        float radius, int segments, float supportSpacing, bool clampOverlap, out float appliedRadius, out bool clamped)
+    {
+        appliedRadius = radius;
+        clamped = false;
+        var edgeList = edges as IReadOnlyList<(int A, int B)> ?? edges.ToList();
+        var plan = RoundCore(pos, faces, edgeList, radius, segments, supportSpacing);
+        if (plan.Why == null || !clampOverlap || !float.IsFinite(radius) || radius <= 0)
+            return plan;
+
+        float lo = MathF.Max(1e-5f, MathF.Min(radius * 0.005f, 1e-4f));
+        var bestPlan = RoundCore(pos, faces, edgeList, lo, segments, supportSpacing);
+        if (bestPlan.Why != null) return plan;
+
+        float bestR = lo;
+        float hi = radius;
+        for (int iter = 0; iter < 12; iter++)
+        {
+            float mid = 0.5f * (lo + hi);
+            var candidate = RoundCore(pos, faces, edgeList, mid, segments, supportSpacing);
+            if (candidate.Why == null)
+            {
+                bestPlan = candidate;
+                bestR = mid;
+                lo = mid;
+            }
+            else hi = mid;
+        }
+        appliedRadius = bestR;
+        clamped = true;
+        return bestPlan;
+    }
+
+    static MeshPlans.Rebuild RoundCore(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges,
+        float radius, int segments, float supportSpacing)
     {
         if (!float.IsFinite(radius) || radius <= 0) return Rebuild.Fail("radius must be positive");
         if (!float.IsFinite(supportSpacing) || supportSpacing < 0) return Rebuild.Fail("support spacing must be zero or positive");
@@ -23,7 +61,9 @@ public static class EdgeFillet
         var profiles = new Dictionary<(int, int), Profile>();
         float scale = pos.Count == 0 ? 1 : Math.Max(1e-3f, Vector3.Distance(pos.Aggregate(Vector3.Min), pos.Aggregate(Vector3.Max)));
         float tolerance = Math.Max(1e-7f, scale * 2e-6f);
+        float planarityTol = Math.Max(tolerance, 0.0025f); // 2.5 mm grid-snap warp tolerance for hand-built Sprocket quads
         var flat = new List<(int, int)>();
+        bool hasMildWarp = false;
         foreach (var e in sel)
         {
             var sides = edgeFaces[e];
@@ -34,8 +74,13 @@ public static class EdgeFillet
             int k0 = SideIndex(faces[sides[0]], e), k1 = SideIndex(faces[sides[1]], e);
             if (faces[sides[0]][k0] == faces[sides[1]][k1])
                 return Rebuild.Fail("the two faces must face consistently across the edge");
-            if (sides.Any(f => faces[f].Any(v => Math.Abs(Vector3.Dot(pos[v] - pos[e.Item1], normals[f])) > tolerance)))
-                return Rebuild.Fail("fillet needs flat faces beside the selected edge");
+            foreach (int f in sides)
+            {
+                float maxDev = faces[f].Max(v => Math.Abs(Vector3.Dot(pos[v] - pos[e.Item1], normals[f])));
+                if (maxDev > planarityTol)
+                    return Rebuild.Fail("fillet needs flat faces beside the selected edge");
+                if (maxDev > tolerance) hasMildWarp = true;
+            }
             Vector3 Inward(int f) => Vector3.Normalize(Vector3.Cross(normals[f], faces[f][SideIndex(faces[f], e)] == e.Item1 ? axis : -axis));
             Vector3 d1 = Inward(sides[0]), d2 = Inward(sides[1]);
             float dot = Math.Clamp(Vector3.Dot(d1, d2), -1f, 1f);
@@ -104,7 +149,8 @@ public static class EdgeFillet
                     if (projection < -tolerance || projection >= .49f) return null;
                 }
             }
-            if (!Finite(delta) || constraints.Any(c => Math.Abs(Vector3.Dot(c.N,delta) - c.D) > tolerance)) return null;
+            float cornerTol = hasMildWarp ? planarityTol : tolerance;
+            if (!Finite(delta) || constraints.Any(c => Math.Abs(Vector3.Dot(c.N,delta) - c.D) > cornerTol)) return null;
             return pos[u] + delta;
         }
 
@@ -188,7 +234,8 @@ public static class EdgeFillet
                 Vector3 axis = profile.Axis, centre = pos[u] + profile.Centre;
                 float ap = Vector3.Dot(p-centre, axis), aq = Vector3.Dot(q-centre, axis);
                 Vector3 rp = p-centre-axis*ap, rq = q-centre-axis*aq;
-                if (Math.Abs(rp.Length()-radius) > tolerance || Math.Abs(rq.Length()-radius) > tolerance) return null;
+                float curveTol = hasMildWarp ? planarityTol : tolerance;
+                if (Math.Abs(rp.Length()-radius) > curveTol || Math.Abs(rq.Length()-radius) > curveTol) return null;
                 Vector3 radial = Vector3.Normalize(rp), other = Vector3.Normalize(rq);
                 float angle = MathF.Acos(Math.Clamp(Vector3.Dot(radial,other),-1,1));
                 Vector3 tangent = other-radial*Vector3.Dot(radial,other);
@@ -198,7 +245,7 @@ public static class EdgeFillet
                 // Solve the axis coordinate from its plane instead of warping the radius.
                 Vector3? endNormal = pointFaces[u].Where(f => !edgeFaces[edge].Contains(f))
                     .Select(f => normals[f]).Where(n => Math.Abs(Vector3.Dot(n,axis)) > 1e-5f
-                      && Math.Abs(Vector3.Dot(n,p-pos[u])) < tolerance && Math.Abs(Vector3.Dot(n,q-pos[u])) < tolerance)
+                      && Math.Abs(Vector3.Dot(n,p-pos[u])) < planarityTol && Math.Abs(Vector3.Dot(n,q-pos[u])) < planarityTol)
                     .Select(n => (Vector3?)n).FirstOrDefault();
                 path = new int[steps+1]; path[0]=key.Item1; path[^1]=key.Item2;
                 for (int s=1;s<steps;s++)
@@ -228,17 +275,15 @@ public static class EdgeFillet
                     shapes.Add((new[] { bp[s], ap[s], ap[s+1], bp[s+1] }, s * 2 < steps ? f1 : f2));
                 foreach (var (u, path, reverse) in new[] { (a, ap, true), (b, bp, false) })
                 {
-                    for (int s = 0; s < steps; s++)
+                    if (endsAt.Contains(u))
                     {
-                        int p = reverse ? path[s+1] : path[s], q = reverse ? path[s] : path[s+1];
-                        if (endsAt.Contains(u))
+                        MeshPlans.AddPairedEndFan(pos, faces, u, pointFaces[u], path, reverse, Position, shapes);
+                    }
+                    else
+                    {
+                        for (int s = 0; s < steps; s++)
                         {
-                            var n = Vector3.Cross(Position(q)-Position(p), pos[u]-Position(p));
-                            int source = pointFaces[u].OrderByDescending(f => Vector3.Dot(n, Vector3.Normalize(Newell(pos, faces[f])))).First();
-                            shapes.Add((new[] { p, q, u }, source));
-                        }
-                        else
-                        {
+                            int p = reverse ? path[s+1] : path[s], q = reverse ? path[s] : path[s+1];
                             if (!capSides.TryGetValue(u, out var sides)) capSides[u] = sides = new();
                             sides.Add((p,q));
                         }
@@ -268,7 +313,7 @@ public static class EdgeFillet
             {
                 var (outer,source)=shapes[i];
                 Vector3 normal=normals[source],origin=Position(outer[0]);
-                if (outer.Any(v => Math.Abs(Vector3.Dot(Position(v)-origin,normal))>tolerance))
+                if (outer.Any(v => Math.Abs(Vector3.Dot(Position(v)-origin,normal))>planarityTol))
                     return Rebuild.Fail("support loops need flat neighbouring faces");
                 var inset=new Vector3[outer.Length];
                 for (int k=0;k<outer.Length;k++)
@@ -455,6 +500,7 @@ public static class EdgeFillet
             if (loop.Count == sidesAtU.Count)
             {
                 if (SphericalCorner(u,loop)) continue;
+                if (MeshPlans.TryBuildCurvedCornerGrid(pos, faces, normals, u, pointFaces[u], sel, loop, steps, Position, Add, corner, shapes)) continue;
                 {
                     // A curved multi-edge junction is not planar. A centre fan avoids the sliver
                     // ears made by projecting its near-tangent boundary onto one flat plate.

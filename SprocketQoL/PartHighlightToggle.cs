@@ -11,6 +11,7 @@ internal static class PartHighlightToggle
     static readonly Dictionary<IntPtr, (CustomPass Pass, bool OriginalEnabled)> savedPasses = new();
     static bool lastHidden;
     static bool loggedPasses;
+    static bool sessionInitialized;
     static float nextScan;
 
     internal static void ApplyNow()
@@ -21,6 +22,12 @@ internal static class PartHighlightToggle
 
     internal static void Tick()
     {
+        if (!sessionInitialized)
+        {
+            sessionInitialized = true;
+            if (Plugin.HidePartHighlight?.Value == true)
+                Plugin.HidePartHighlight.Value = false;
+        }
         bool hide = Plugin.HidePartHighlight?.Value == true;
         if (hide != lastHidden)
         {

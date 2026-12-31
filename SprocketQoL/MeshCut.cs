@@ -18,7 +18,7 @@ public static class MeshCut
 
     const float Eps = 1e-5f;    // 0.01 mm: this close to a plane counts as on it
     const float Tiny = 1e-9f;   // m²: slivers smaller than this are dropped
-    const float Weld = 1e-5f;   // corners closer than this are the same vertex
+    const float Weld = 1.2e-4f; // 0.12 mm: corners closer than this are the same vertex
     const float Flat = 2e-4f;   // 0.2 mm: pieces this close to a surface lie on it (touching isn't cutting)
 
     readonly record struct Plane(Vector3 N, float D) { public float Dist(Vector3 p) => Vector3.Dot(N, p) - D; }
@@ -83,7 +83,11 @@ public static class MeshCut
         /// crossing by the way it faces gives the winding number (1 inside a closed shape, 0 outside), as the full sum of
         /// solid angles does, from only the triangles along the line. The line runs a hair off p, so it never runs
         /// exactly along an edge or through a corner.
-        public bool Inside(Vector3 p)
+        public bool Inside(Vector3 p) => EnclosedByRay(p) && !OnSurface(Near(p, p, Flat), p);
+
+        /// Pure +X ray-crossing test (winding != 0) WITHOUT OnSurface rejection, so ephemeral turret-ring caps
+        /// never falsely reject recess floors lying near the cap plane.
+        public bool EnclosedByRay(Vector3 p)
         {
             float py = p.Y + 1.37e-6f, pz = p.Z + 2.71e-6f;
             int winding = 0;
@@ -100,7 +104,7 @@ public static class MeshCut
                     if ((e0 < 0 || e1 < 0 || e2 < 0) && (e0 > 0 || e1 > 0 || e2 > 0)) continue;
                     winding += t.Plane.N.X > 0 ? 1 : -1;
                 }
-            return winding != 0 && !OnSurface(Near(p, p, Flat), p);
+            return winding != 0;
         }
     }
 
@@ -121,7 +125,12 @@ public static class MeshCut
     /// `fill`: how the faces around each cut are made (see Fill.Mode); the fewest points by default. `keepInside`: the
     /// opposite cut (an intersect): the pieces inside the shapes stay, everything outside them goes, and the shapes'
     /// surfaces inside the structure close it, facing out as the shapes do.
-    public static Result Cut(JsonObject meshData, IReadOnlyList<Solid> shapes, bool pocket, Fill.Mode fill = Fill.Mode.Fewest, bool keepInside = false)
+    /// `windingTargetVerts`/`windingTargetFaces`: optional ephemerally closed target geometry used solely for the
+    /// pocket/keepInside inside-structure Winding check so open-ring turrets/hulls get full recess walls & floors.
+    public static Result Cut(JsonObject meshData, IReadOnlyList<Solid> shapes, bool pocket, Fill.Mode fill = Fill.Mode.Fewest,
+                             bool keepInside = false, IReadOnlyList<Vector3>? windingTargetVerts = null,
+                             IReadOnlyList<int[]>? windingTargetFaces = null, bool windingTargetClosed = false,
+                             HashSet<int>? changedVertsOut = null)
     {
         var mesh = meshData["mesh"]!.AsObject();
         var raw = mesh["vertices"]!.AsArray().Select(F).ToArray();
@@ -152,6 +161,12 @@ public static class MeshCut
 
         // Most hand-made shapes have some open sides; reported when nothing could close or line the cut (see step 2).
         bool open = (pocket || keepInside) && AddonEdits.OpenEdges(verts, original.Select(f => f.C.Select(c => c.V).ToArray()).ToList()) > 0;
+
+        // Pre-cut conditioning: snap near-coincident cutter vertices onto target geometry, and overshoot flush
+        // exterior cutter caps by 15 mm (for subtraction/pocket) so coplanar faces punch cleanly without z-fighting.
+        shapes = SnapSolidsToTarget(shapes, original, verts);
+        if (!keepInside)
+            shapes = OvershootFlushCutterCaps(shapes, original, windingTargetVerts, windingTargetFaces, open, windingTargetClosed);
 
         var shapeTris = shapes.Select(s => s.Faces.SelectMany(f => FanTris(f.Select(i => s.Verts[i]).ToList())).Where(t => !t.Degenerate).ToList()).ToList();
         var allShapeTris = shapeTris.SelectMany(x => x).ToList();
@@ -200,6 +215,12 @@ public static class MeshCut
         if ((pocket || keepInside) && facesCut > 0)
         {
             var targetTris = original.SelectMany(f => FanTris(f.C.Select(c => c.P).ToList())).Where(t => !t.Degenerate).ToList();
+            var windingTris = windingTargetVerts != null && windingTargetFaces != null
+                ? windingTargetFaces.SelectMany(f => FanTris(f.Select(i => windingTargetVerts[i]).ToList())).Where(t => !t.Degenerate).ToList()
+                : targetTris;
+            var targetGrid = targetTris.Count > 0 ? new TriGrid(targetTris) : null;
+            var windingGrid = ReferenceEquals(windingTris, targetTris) ? targetGrid : (windingTris.Count > 0 ? new TriGrid(windingTris) : null);
+            bool fastRayInside = (!open || windingTargetClosed) && windingGrid != null;
             var groups = new List<(Plane Plane, float T, int Id)>();
             int nextSource = 0;
             for (int s = 0; s < shapes.Count; s++)
@@ -220,17 +241,16 @@ public static class MeshCut
                     int group = match >= 0 ? groups[match].Id : -1 - groups.Count; // negative: never mixed up with a target face's group
                     if (match < 0) groups.Add((plane, thick, group));
                     var (min, max) = Bounds(corners);
-                    var near = targetTris.Where(t => Overlaps(min, max, t.Min - new Vector3(Eps), t.Max + new Vector3(Eps))).ToList();
+                    var near = targetGrid != null ? targetGrid.Near(min, max, Eps) : new List<Tri>();
                     var pieces = new List<List<Corner>>();
                     Shatter(corners, near, 0, pieces, verts);
                     foreach (var p in pieces)
                     {
                         var c = Centre(p);
-                        // Only where the structure clearly surrounds the piece: a closed shape gives 1 inside, a shape open
-                        // somewhere else 0.8 and up, but a fold of open plates (a sawtooth of single plates) 0.3-0.7, which
-                        // more than half would take as inside and close with stray faces (Discord 2026-10-20).
-                        // shortcut: a very narrow fold can still pass 0.75; a local closedness test would settle it.
-                        if (Math.Abs(Winding(targetTris, c)) < 0.75 || OnSurface(targetTris, c)) continue;
+                        // Fast O(1) ray-crossing test when target is closed (or ephemerally capped); falls back to
+                        // solid-angle Winding for open single-plate folds. Always check OnSurface on the real uncapped targetGrid!
+                        bool inside = fastRayInside ? windingGrid!.EnclosedByRay(c) : Math.Abs(Winding(windingTris, c)) >= 0.75;
+                        if (!inside || (targetGrid != null && OnSurface(targetGrid.Near(c, c, Flat), c))) continue;
                         // Keep only walls inside the part of the shape that actually cuts: other shapes may overlap it.
                         if (grids.Where((_, i) => i != s).Any(g => g.Inside(c))) continue;
                         result.Add(new Poly { C = p, Source = nextSource, Pocket = true, Group = group, Changed = true });
@@ -250,9 +270,16 @@ public static class MeshCut
         int VertexAt(Corner c)
         {
             var (x, y, z) = Cell(c.P);
+            int best = -1;
+            float bestD2 = Weld * Weld;
             for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++)
                 if (grid.TryGetValue((x + dx, y + dy, z + dz), out var list))
-                    foreach (int i in list) if (Vector3.DistanceSquared(verts[i], c.P) < Weld * Weld) return i;
+                    foreach (int i in list)
+                    {
+                        float d2 = Vector3.DistanceSquared(verts[i], c.P);
+                        if (d2 < bestD2) { bestD2 = d2; best = i; }
+                    }
+            if (best >= 0) return best;
             verts.Add(c.P); Register(verts.Count - 1);
             if (c.A >= 0) carrier[verts.Count - 1] = (c.A, c.B);
             return verts.Count - 1;
@@ -265,65 +292,146 @@ public static class MeshCut
         }
         result.RemoveAll(p => p.Changed && (p.C.Count < 3 || Area(p.C) <= Tiny));
 
-        // 4) Any face with a new vertex lying on one of its edges takes it as a corner, so the mesh stays joined.
-        var added = result.Where(p => p.Changed).SelectMany(p => p.C).Select(c => c.V).Where(v => v >= originalVerts).Distinct().ToList();
-        if (added.Count > 0)
+        // 4a) Stitch T-junctions ONLY among changed/shattered pieces so internal shatter edges cancel out cleanly
+        //     in Outline(). Untouched neighbours are NOT scanned yet, so fake infinite-plane BSP vertices cannot
+        //     pollute them before collinear dissolution.
+        float weldSq = Weld * Weld;
+        var edgeHits = new List<(int Idx, float S)>();
+        var changedAdded = result.Where(p => p.Changed).SelectMany(p => p.C).Select(c => c.V).Where(v => v >= originalVerts).Distinct().ToList();
+        if (changedAdded.Count > 0)
         {
-            var region = Bounds(added.Select(i => new Corner(verts[i], 0, i, -1, -1, 0, -1, 0, false)).ToList());
-            foreach (var poly in result)
+            var region = Bounds(changedAdded.Select(i => new Corner(verts[i], 0, i, -1, -1, 0, -1, 0, false)).ToList());
+            foreach (var poly in result.Where(p => p.Changed))
             {
                 var (min, max) = Bounds(poly.C);
-                if (!Overlaps(min, max, region.Min - new Vector3(Eps), region.Max + new Vector3(Eps))) continue;
-                var grown = new List<Corner>();
+                if (!Overlaps(min, max, region.Min - new Vector3(Weld), region.Max + new Vector3(Weld))) continue;
+                var grown = new List<Corner>(poly.C.Count + 2);
                 for (int k = 0; k < poly.C.Count; k++)
                 {
                     Corner p = poly.C[k], q = poly.C[(k + 1) % poly.C.Count];
                     grown.Add(p);
                     var d = q.P - p.P;
                     float len2 = d.LengthSquared();
-                    if (len2 < Weld * Weld) continue;
-                    foreach (var (i, s) in added.Where(i => i != p.V && i != q.V)
-                                 .Select(i => (i, s: Vector3.Dot(verts[i] - p.P, d) / len2))
-                                 .Where(x => x.s > 0 && x.s < 1 && Vector3.DistanceSquared(p.P + x.s * d, verts[x.i]) < Weld * Weld)
-                                 .OrderBy(x => x.s))
+                    if (len2 < weldSq) continue;
+                    float eMinX = MathF.Min(p.P.X, q.P.X) - Weld, eMaxX = MathF.Max(p.P.X, q.P.X) + Weld;
+                    float eMinY = MathF.Min(p.P.Y, q.P.Y) - Weld, eMaxY = MathF.Max(p.P.Y, q.P.Y) + Weld;
+                    float eMinZ = MathF.Min(p.P.Z, q.P.Z) - Weld, eMaxZ = MathF.Max(p.P.Z, q.P.Z) + Weld;
+                    edgeHits.Clear();
+                    for (int ai = 0; ai < changedAdded.Count; ai++)
+                    {
+                        int i = changedAdded[ai];
+                        if (i == p.V || i == q.V) continue;
+                        var vi = verts[i];
+                        if (vi.X < eMinX || vi.X > eMaxX || vi.Y < eMinY || vi.Y > eMaxY || vi.Z < eMinZ || vi.Z > eMaxZ) continue;
+                        float s = Vector3.Dot(vi - p.P, d) / len2;
+                        if (s > 0f && s < 1f && Vector3.DistanceSquared(p.P + s * d, vi) < weldSq)
+                            edgeHits.Add((i, s));
+                    }
+                    if (edgeHits.Count > 1) edgeHits.Sort((a, b) => a.S.CompareTo(b.S));
+                    for (int hi = 0; hi < edgeHits.Count; hi++)
+                    {
+                        var (i, s) = edgeHits[hi];
                         grown.Add(new Corner(verts[i], p.T + (q.T - p.T) * s, i, -1, -1, p.Mode, -1, p.Raw, p.Other >= 0 || p.Fallback));
+                    }
                 }
-                if (grown.Count != poly.C.Count) { poly.C = grown; poly.Changed = true; }
+                if (grown.Count != poly.C.Count) poly.C = grown;
             }
         }
 
-        // 5) Rebuild each changed face (and each pocket plate) from its outline, the outer edge plus hole rims, with
-        //    corners that only sit on a straight edge dropped, and fill it with easy-to-edit faces (see Fill). An outline
-        //    that touches itself at a corner instead has its pieces merged back as they are.
+        // 4b) Extract outlines for changed faces (and pocket plates) and dissolve fake infinite-plane BSP collinear
+        //     vertices BEFORE stitching T-junctions into untouched neighbours, so untouched plates are never polluted.
         var outlines = new List<(List<Poly> Pieces, List<List<int>> Loops, Dictionary<int, Corner> Corners, Vector3 Normal)>();
         var awkward = new List<List<Poly>>();
         foreach (var group in result.Where(p => p.Changed).GroupBy(p => (p.Pocket, p.Group)).Select(g => g.ToList()).ToList())
         {
-            var loops = Outline(group);
+            var normal = HoleRing.Normal((group[0].Pocket ? group[0].C : original[group[0].Source].C).Select(c => c.P).ToList());
+            var loops = Outline(group, normal, verts);
             if (loops == null) { awkward.Add(group); continue; }
             var corners = new Dictionary<int, Corner>();
             foreach (var p in group) foreach (var c in p.C) corners.TryAdd(c.V, c);
-            var normal = HoleRing.Normal((group[0].Pocket ? group[0].C : original[group[0].Source].C).Select(c => c.P).ToList());
             outlines.Add((group, loops, corners, normal));
         }
-        // Straight-edge corners go from every outline at once, unless a face outside the outlines still uses them.
+        // Dissolve cut-created straight-edge corners from every outline at once, unless an untouched face or awkward piece uses them.
         var pinned = result.Where(p => !p.Changed).Concat(awkward.SelectMany(g => g)).SelectMany(p => p.C.Select(c => c.V)).ToHashSet();
         var loopsWith = new Dictionary<int, List<List<int>>>();
         foreach (var o in outlines) foreach (var loop in o.Loops) foreach (int v in loop) { if (!loopsWith.TryGetValue(v, out var l)) loopsWith[v] = l = new(); l.Add(loop); }
         foreach (var (v, loops) in loopsWith)
             if (v >= originalVerts && !pinned.Contains(v) && loops.All(l => l.Count > 3 && StraightAt(l, l.IndexOf(v), verts)))
                 foreach (var l in loops) l.Remove(v);
+
+        // 4c) Stitch ONLY surviving post-dissolution new vertices onto untouched neighbouring faces.
+        var added = outlines.SelectMany(o => o.Loops).SelectMany(l => l)
+            .Concat(awkward.SelectMany(g => g).SelectMany(p => p.C.Select(c => c.V)))
+            .Where(v => v >= originalVerts).Distinct().ToList();
+        if (added.Count > 0)
+        {
+            var region = Bounds(added.Select(i => new Corner(verts[i], 0, i, -1, -1, 0, -1, 0, false)).ToList());
+            var untouched = result.Where(p => !p.Changed).ToList();
+            foreach (var poly in untouched)
+            {
+                var (min, max) = Bounds(poly.C);
+                if (!Overlaps(min, max, region.Min - new Vector3(Weld), region.Max + new Vector3(Weld))) continue;
+                var grown = new List<Corner>(poly.C.Count + 2);
+                for (int k = 0; k < poly.C.Count; k++)
+                {
+                    Corner p = poly.C[k], q = poly.C[(k + 1) % poly.C.Count];
+                    grown.Add(p);
+                    var d = q.P - p.P;
+                    float len2 = d.LengthSquared();
+                    if (len2 < weldSq) continue;
+                    float eMinX = MathF.Min(p.P.X, q.P.X) - Weld, eMaxX = MathF.Max(p.P.X, q.P.X) + Weld;
+                    float eMinY = MathF.Min(p.P.Y, q.P.Y) - Weld, eMaxY = MathF.Max(p.P.Y, q.P.Y) + Weld;
+                    float eMinZ = MathF.Min(p.P.Z, q.P.Z) - Weld, eMaxZ = MathF.Max(p.P.Z, q.P.Z) + Weld;
+                    edgeHits.Clear();
+                    for (int ai = 0; ai < added.Count; ai++)
+                    {
+                        int i = added[ai];
+                        if (i == p.V || i == q.V) continue;
+                        var vi = verts[i];
+                        if (vi.X < eMinX || vi.X > eMaxX || vi.Y < eMinY || vi.Y > eMaxY || vi.Z < eMinZ || vi.Z > eMaxZ) continue;
+                        float s = Vector3.Dot(vi - p.P, d) / len2;
+                        if (s > 0f && s < 1f && Vector3.DistanceSquared(p.P + s * d, vi) < weldSq)
+                            edgeHits.Add((i, s));
+                    }
+                    if (edgeHits.Count > 1) edgeHits.Sort((a, b) => a.S.CompareTo(b.S));
+                    for (int hi = 0; hi < edgeHits.Count; hi++)
+                    {
+                        var (i, s) = edgeHits[hi];
+                        grown.Add(new Corner(verts[i], p.T + (q.T - p.T) * s, i, -1, -1, p.Mode, -1, p.Raw, p.Other >= 0 || p.Fallback));
+                    }
+                }
+                if (grown.Count != poly.C.Count)
+                {
+                    poly.C = grown;
+                    poly.Changed = true;
+                    var corners = new Dictionary<int, Corner>();
+                    foreach (var c in grown) corners.TryAdd(c.V, c);
+                    var normal = HoleRing.Normal(original[poly.Source].C.Select(c => c.P).ToList());
+                    outlines.Add((new List<Poly> { poly }, new List<List<int>> { grown.Select(c => c.V).ToList() }, corners, normal));
+                }
+            }
+        }
+
+        // 5) Rebuild each outlined face (and each pocket plate) with easy-to-edit faces (see Fill). If Fill rejects a
+        //    degenerate/pinched outline, fall back to merging & tessellating its pieces so no face is ever lost.
         foreach (var o in outlines)
         {
-            foreach (var p in o.Pieces) result.Remove(p);
             var outers = o.Loops.Where(l => Vector3.Dot(HoleRing.Normal(l.Select(v => verts[v]).ToList()), o.Normal) > 0).ToList();
             var holes = o.Loops.Except(outers).ToList();
+            var built = new List<Poly>();
+            bool failed = outers.Count == 0;
             foreach (var outer in outers)
             {
                 var mine = outers.Count == 1 ? holes : holes.Where(h => InsideLoop(outer, verts[h[0]], o.Normal, verts)).ToList();
                 var extra = new List<Fill.Added>();
                 int first = verts.Count;
                 var faces = Fill.Region(verts, outer, mine, o.Normal, fill == Fill.Mode.Fewest ? null : extra, fill == Fill.Mode.Light, fill);
+                if (faces.Count == 0)
+                {
+                    if (verts.Count > first) verts.RemoveRange(first, verts.Count - first);
+                    failed = true;
+                    break;
+                }
                 for (int i = 0; i < extra.Count; i++)
                 {
                     // A new vertex takes its thickness from the rim and outer corners it lies between.
@@ -334,8 +442,15 @@ public static class MeshCut
                     o.Corners[first + i] = new Corner(a.P, t, first + i, -1, -1, main.Mode, -1, main.Raw, true);
                 }
                 var src = o.Pieces[0];
-                result.AddRange(faces.Select(f => new Poly { C = f.Select(v => o.Corners[v]).ToList(), Source = src.Source, Pocket = src.Pocket, Group = src.Group, Changed = true }));
+                built.AddRange(faces.Select(f => new Poly { C = f.Select(v => o.Corners[v]).ToList(), Source = src.Source, Pocket = src.Pocket, Group = src.Group, Changed = true }));
             }
+            if (failed)
+            {
+                awkward.Add(o.Pieces);
+                continue;
+            }
+            foreach (var p in o.Pieces) result.Remove(p);
+            result.AddRange(built);
         }
         var awkwardPolys = new HashSet<Poly>();
         foreach (var group in awkward)
@@ -355,7 +470,7 @@ public static class MeshCut
             awkwardPolys.UnionWith(polys);
         }
         var awkwardGroups = awkward.Select(g => (g[0].Pocket, g[0].Group)).ToHashSet();
-        result = result.SelectMany(p => awkwardPolys.Contains(p) ? Tessellate(p) : new[] { p }).ToList();
+        result = result.SelectMany(p => (awkwardPolys.Contains(p) || p.C.Count > 4) ? Tessellate(p) : new[] { p }).ToList();
         foreach (var group in result.Where(p => p.Changed && p.C.Count == 3 && awkwardGroups.Contains((p.Pocket, p.Group))).GroupBy(p => (p.Pocket, p.Group)).ToList())
             foreach (var (a, b, quad) in PairUp(group.ToList()))
             {
@@ -412,6 +527,14 @@ public static class MeshCut
         for (int i = 0; i < originalVerts; i++) if (!usedOriginally.Contains(i)) keepVerts.Add(i);
         var renumber = new Dictionary<int, int>();
         foreach (var i in keepVerts) renumber[i] = renumber.Count;
+        if (changedVertsOut != null)
+        {
+            foreach (var f in result)
+                if (f.Changed || f.Pocket)
+                    foreach (var c in f.C)
+                        if (renumber.TryGetValue(c.V, out int rv))
+                            changedVertsOut.Add(rv);
+        }
 
         // 9) Write the faces. Untouched faces keep everything but vertex numbers and (renumbered) thicken edges.
         var template = faceNodes.Count > 0 ? faceNodes[0] : new JsonObject();
@@ -567,22 +690,28 @@ public static class MeshCut
         var d = poly.Select(c => plane.Dist(c.P)).ToArray();
         var outside = new List<Corner>();
         var inside = new List<Corner>();
+        static void AppendUnique(List<Corner> list, Corner c)
+        {
+            if (list.Count == 0 || Vector3.DistanceSquared(list[^1].P, c.P) > 1e-12f) list.Add(c);
+        }
         for (int i = 0; i < poly.Count; i++)
         {
             Corner p = poly[i], q = poly[(i + 1) % poly.Count];
             float dp = d[i], dq = d[(i + 1) % poly.Count];
-            if (dp >= -Eps) outside.Add(p);
-            if (dp <= Eps) inside.Add(p);
+            if (dp >= -Eps) AppendUnique(outside, p);
+            if (dp <= Eps) AppendUnique(inside, p);
             if (!(dp > Eps && dq < -Eps) && !(dp < -Eps && dq > Eps)) continue;
             var x = Cross(p, q, dp, dq, plane, verts);
-            outside.Add(x);
-            inside.Add(x);
+            AppendUnique(outside, x);
+            AppendUnique(inside, x);
         }
+        if (outside.Count > 1 && Vector3.DistanceSquared(outside[0].P, outside[^1].P) <= 1e-12f) outside.RemoveAt(outside.Count - 1);
+        if (inside.Count > 1 && Vector3.DistanceSquared(inside[0].P, inside[^1].P) <= 1e-12f) inside.RemoveAt(inside.Count - 1);
         return (outside, inside);
     }
 
     /// Where edge p-q crosses the plane. On an original edge the point is worked out from that edge's own ends, so the
-    /// face on the other side of the edge gets exactly the same point.
+    /// face on the other side of the edge gets exactly the same point. Snaps directly to p or q within Weld.
     static Corner Cross(Corner p, Corner q, float dp, float dq, Plane plane, List<Vector3> verts)
     {
         (int, int)? line = null;
@@ -600,6 +729,11 @@ public static class MeshCut
             at = a + (b - a) * (da / (da - db));
         }
         else at = p.P + (q.P - p.P) * s;
+
+        float weldSq = Weld * Weld;
+        if (Vector3.DistanceSquared(at, p.P) <= weldSq) return p;
+        if (Vector3.DistanceSquared(at, q.P) <= weldSq) return q;
+
         return new Corner(at, p.T + (q.T - p.T) * s, -1, line?.Item1 ?? -1, line?.Item2 ?? -1, p.Mode, -1, p.Raw, p.Other >= 0 || p.Fallback);
     }
 
@@ -664,34 +798,457 @@ public static class MeshCut
         return Vector3.Dot(ab, bc) > 0 && Vector3.Cross(ab, bc).Length() <= 1e-6f * Math.Max(ab.Length() * bc.Length(), 1e-12f) + Weld * Math.Max(ab.Length(), bc.Length());
     }
 
-    /// The outline of a set of pieces: the edges only one piece has, chained into closed loops. Null if the outline
-    /// touches itself at a corner (two outline edges leave one vertex).
-    static List<List<int>>? Outline(List<Poly> pieces)
+    /// The outline of a set of pieces: the edges only one piece has, chained into simple closed loops.
+    /// Pinch / figure-8 vertices with >= 2 outgoing boundary edges are decomposed into clean simple loops by
+    /// projecting incident edges onto the group normal's 2D plane and turning sharpest into the interior.
+    static List<List<int>>? Outline(List<Poly> pieces, Vector3 normal, List<Vector3> verts)
     {
         var directed = new HashSet<(int, int)>();
         foreach (var p in pieces) for (int k = 0; k < p.C.Count; k++) directed.Add((p.C[k].V, p.C[(k + 1) % p.C.Count].V));
-        var next = new Dictionary<int, int>();
+
+        var outgoing = new Dictionary<int, List<int>>();
+        var boundaryEdges = new List<(int A, int B)>();
         foreach (var (a, b) in directed)
-            if (!directed.Contains((b, a)))
-            {
-                if (next.ContainsKey(a)) return null;
-                next[a] = b;
-            }
-        var loops = new List<List<int>>();
-        var seen = new HashSet<int>();
-        foreach (int start in next.Keys)
         {
-            if (seen.Contains(start)) continue;
-            var loop = new List<int>();
-            for (int v = start; seen.Add(v);)
+            if (directed.Contains((b, a))) continue;
+            boundaryEdges.Add((a, b));
+            if (!outgoing.TryGetValue(a, out var list)) outgoing[a] = list = new();
+            list.Add(b);
+        }
+        if (boundaryEdges.Count == 0) return null;
+
+        bool hasPinch = outgoing.Values.Any(l => l.Count > 1);
+        Vector3 u = Vector3.Zero, w = Vector3.Zero;
+        if (hasPinch)
+        {
+            if (normal.LengthSquared() < 1e-14f) return null;
+            var n = Vector3.Normalize(normal);
+            u = Vector3.Normalize(Math.Abs(n.X) < 0.9f ? Vector3.Cross(n, Vector3.UnitX) : Vector3.Cross(n, Vector3.UnitY));
+            w = Vector3.Cross(n, u);
+        }
+        Vector2 Proj(Vector3 d) => new(Vector3.Dot(d, u), Vector3.Dot(d, w));
+
+        var usedEdge = new HashSet<(int, int)>();
+        var loops = new List<List<int>>();
+        int maxSteps = boundaryEdges.Count + 4;
+
+        foreach (var startEdge in boundaryEdges)
+        {
+            if (usedEdge.Contains(startEdge)) continue;
+            var path = new List<int> { startEdge.A };
+            var posInPath = new Dictionary<int, int> { [startEdge.A] = 0 };
+            int curr = startEdge.A, nextV = startEdge.B;
+            usedEdge.Add((curr, nextV));
+
+            for (int step = 0; step < maxSteps; step++)
             {
-                loop.Add(v);
-                if (!next.TryGetValue(v, out v)) return null;
+                if (posInPath.TryGetValue(nextV, out int hitIdx))
+                {
+                    var sub = path.GetRange(hitIdx, path.Count - hitIdx);
+                    if (sub.Count < 3) return null;
+                    loops.Add(sub);
+                    if (hitIdx == 0) break;
+                    for (int r = hitIdx + 1; r < path.Count; r++) posInPath.Remove(path[r]);
+                    path.RemoveRange(hitIdx + 1, path.Count - hitIdx - 1);
+                    curr = path.Count >= 2 ? path[^2] : nextV;
+                }
+                else
+                {
+                    posInPath[nextV] = path.Count;
+                    path.Add(nextV);
+                }
+
+                if (!outgoing.TryGetValue(nextV, out var outs)) return null;
+                int chosen = -1;
+                int unusedCount = 0;
+                for (int i = 0; i < outs.Count; i++)
+                    if (!usedEdge.Contains((nextV, outs[i]))) { chosen = outs[i]; unusedCount++; }
+
+                if (unusedCount == 0) return null;
+                if (unusedCount > 1)
+                {
+                    // Choose sharpest interior turn (smallest positive CW angle from incoming vector nextV -> curr).
+                    var in2 = Proj(verts[curr] - verts[nextV]);
+                    float inLen = in2.Length();
+                    if (inLen > 1e-8f) in2 /= inLen;
+                    double bestCw = double.MaxValue;
+                    for (int i = 0; i < outs.Count; i++)
+                    {
+                        int cand = outs[i];
+                        if (usedEdge.Contains((nextV, cand))) continue;
+                        var out2 = Proj(verts[cand] - verts[nextV]);
+                        float outLen = out2.Length();
+                        if (outLen > 1e-8f) out2 /= outLen;
+                        double cross = (double)in2.X * out2.Y - (double)in2.Y * out2.X;
+                        double dot = (double)in2.X * out2.X + (double)in2.Y * out2.Y;
+                        double cw = Math.Atan2(-cross, dot);
+                        if (cw <= 1e-12) cw += 2 * Math.PI;
+                        if (cw < bestCw) { bestCw = cw; chosen = cand; }
+                    }
+                }
+                curr = nextV;
+                nextV = chosen;
+                usedEdge.Add((curr, nextV));
             }
-            if (loop.Count < 3 || next[loop[^1]] != start) return null;
-            loops.Add(loop);
         }
         return loops.Count > 0 ? loops : null;
+    }
+
+    // ---------- pre-cut conditioning ----------
+
+    /// Snaps cutter vertices that lie nearly coincident with target vertices (2.0e-4 m), edges (1.5e-4 m), or face
+    /// planes (1.5e-4 m) onto the target geometry, rejecting any snap that would invert or collapse a cutter face.
+    static IReadOnlyList<Solid> SnapSolidsToTarget(IReadOnlyList<Solid> shapes, List<Poly> original, List<Vector3> targetVerts)
+    {
+        if (shapes.Count == 0 || original.Count == 0 || targetVerts.Count == 0) return shapes;
+        const float VertSnap = 2.0e-4f;
+        const float EdgeSnap = 1.5e-4f;
+        const float PlaneSnap = 1.5e-4f;
+        float vertSnapSq = VertSnap * VertSnap;
+        float edgeSnapSq = EdgeSnap * EdgeSnap;
+
+        // Precompute target overall bounds, unique edges, and face planes.
+        var tMin = new Vector3(float.MaxValue);
+        var tMax = new Vector3(float.MinValue);
+        foreach (var v in targetVerts) { tMin = Vector3.Min(tMin, v); tMax = Vector3.Max(tMax, v); }
+        var tMinPad = tMin - new Vector3(VertSnap);
+        var tMaxPad = tMax + new Vector3(VertSnap);
+
+        var edgeSet = new HashSet<(int, int)>();
+        var targetEdges = new List<(Vector3 A, Vector3 B, Vector3 Min, Vector3 Max)>();
+        var targetPlanes = new List<(Vector3 N, float D, Vector3 Min, Vector3 Max)>();
+        foreach (var f in original)
+        {
+            var (fMin, fMax) = Bounds(f.C);
+            var fn = HoleRing.Normal(f.C.Select(c => c.P).ToList());
+            if (fn.LengthSquared() > 1e-14f)
+            {
+                fn = Vector3.Normalize(fn);
+                targetPlanes.Add((fn, Vector3.Dot(fn, f.C[0].P), fMin - new Vector3(VertSnap), fMax + new Vector3(VertSnap)));
+            }
+            for (int k = 0; k < f.C.Count; k++)
+            {
+                int a = f.C[k].V, b = f.C[(k + 1) % f.C.Count].V;
+                if (edgeSet.Add(Key(a, b)))
+                {
+                    Vector3 pa = targetVerts[a], pb = targetVerts[b];
+                    targetEdges.Add((pa, pb, Vector3.Min(pa, pb) - new Vector3(EdgeSnap), Vector3.Max(pa, pb) + new Vector3(EdgeSnap)));
+                }
+            }
+        }
+
+        var output = new List<Solid>(shapes.Count);
+        foreach (var s in shapes)
+        {
+            var snapped = s.Verts.ToArray();
+            var incident = new List<int>[snapped.Length];
+            for (int i = 0; i < snapped.Length; i++) incident[i] = new();
+            for (int fi = 0; fi < s.Faces.Count; fi++)
+                foreach (int vi in s.Faces[fi])
+                    if (vi >= 0 && vi < snapped.Length) incident[vi].Add(fi);
+
+            bool movedAny = false;
+            for (int vi = 0; vi < snapped.Length; vi++)
+            {
+                var p = snapped[vi];
+                if (p.X < tMinPad.X || p.X > tMaxPad.X || p.Y < tMinPad.Y || p.Y > tMaxPad.Y || p.Z < tMinPad.Z || p.Z > tMaxPad.Z)
+                    continue;
+
+                Vector3? cand = null;
+
+                // 1) Nearest target vertex within 0.20 mm.
+                float bestV2 = vertSnapSq;
+                for (int ti = 0; ti < targetVerts.Count; ti++)
+                {
+                    float d2 = Vector3.DistanceSquared(p, targetVerts[ti]);
+                    if (d2 < bestV2) { bestV2 = d2; cand = targetVerts[ti]; }
+                }
+
+                // 2) Nearest target edge point within 0.15 mm.
+                if (cand == null)
+                {
+                    float bestE2 = edgeSnapSq;
+                    for (int ei = 0; ei < targetEdges.Count; ei++)
+                    {
+                        var e = targetEdges[ei];
+                        if (p.X < e.Min.X || p.X > e.Max.X || p.Y < e.Min.Y || p.Y > e.Max.Y || p.Z < e.Min.Z || p.Z > e.Max.Z) continue;
+                        var ab = e.B - e.A;
+                        float len2 = ab.LengthSquared();
+                        if (len2 < 1e-12f) continue;
+                        float t = Vector3.Dot(p - e.A, ab) / len2;
+                        if (t <= 0f || t >= 1f) continue;
+                        var q = e.A + ab * t;
+                        float d2 = Vector3.DistanceSquared(p, q);
+                        if (d2 < bestE2) { bestE2 = d2; cand = q; }
+                    }
+                }
+
+                // 3) Nearest target face plane projection within 0.15 mm.
+                if (cand == null)
+                {
+                    float bestP = PlaneSnap;
+                    for (int pi = 0; pi < targetPlanes.Count; pi++)
+                    {
+                        var pl = targetPlanes[pi];
+                        if (p.X < pl.Min.X || p.X > pl.Max.X || p.Y < pl.Min.Y || p.Y > pl.Max.Y || p.Z < pl.Min.Z || p.Z > pl.Max.Z) continue;
+                        float dist = Vector3.Dot(pl.N, p) - pl.D;
+                        float ad = MathF.Abs(dist);
+                        if (ad < bestP) { bestP = ad; cand = p - dist * pl.N; }
+                    }
+                }
+
+                if (cand == null || Vector3.DistanceSquared(p, cand.Value) < 1e-14f) continue;
+
+                // Validate that snapping vi -> cand does not invert or collapse any incident cutter face.
+                bool safe = true;
+                var prevPos = snapped[vi];
+                foreach (int fi in incident[vi])
+                {
+                    var face = s.Faces[fi];
+                    if (face.Length < 3) continue;
+                    var ptsOld = new List<Vector3>(face.Length);
+                    var ptsNew = new List<Vector3>(face.Length);
+                    for (int k = 0; k < face.Length; k++)
+                    {
+                        int vIdx = face[k];
+                        ptsOld.Add(snapped[vIdx]);
+                        ptsNew.Add(vIdx == vi ? cand.Value : snapped[vIdx]);
+                    }
+                    var nOld = HoleRing.Normal(ptsOld);
+                    if (nOld.LengthSquared() < 1e-14f) continue;
+                    var nNew = HoleRing.Normal(ptsNew);
+                    if (nNew.LengthSquared() < 1e-14f || Vector3.Dot(Vector3.Normalize(nOld), Vector3.Normalize(nNew)) < 0.5f)
+                    {
+                        safe = false;
+                        break;
+                    }
+                }
+                if (safe)
+                {
+                    snapped[vi] = cand.Value;
+                    movedAny = true;
+                }
+                else snapped[vi] = prevPos;
+            }
+            output.Add(movedAny ? new Solid(snapped, s.Faces, s.Thickness, s.Modes) : s);
+        }
+        return output;
+    }
+
+    /// For subtraction/pocket cuts, detects cutter faces coplanar-flush with a target exterior face and overshoots
+    /// them outward by 15 mm with perpendicular 4-corner side-skirt quads so the cut punches cleanly through the face.
+    static IReadOnlyList<Solid> OvershootFlushCutterCaps(
+        IReadOnlyList<Solid> shapes, List<Poly> original,
+        IReadOnlyList<Vector3>? windingTargetVerts, IReadOnlyList<int[]>? windingTargetFaces,
+        bool open, bool windingTargetClosed)
+    {
+        if (shapes.Count == 0 || original.Count == 0) return shapes;
+        const float NormalDot = 0.9985f;
+        const float PlaneTol = 2.5e-3f;
+        const float ProbeDist = 0.005f;
+        const float Overshoot = 0.015f;
+
+        var targetFaces = new List<(Vector3 N, float D, Vector3 Min, Vector3 Max)>(original.Count);
+        foreach (var f in original)
+        {
+            var fn = HoleRing.Normal(f.C.Select(c => c.P).ToList());
+            if (fn.LengthSquared() < 1e-14f) continue;
+            fn = Vector3.Normalize(fn);
+            var (fMin, fMax) = Bounds(f.C);
+            targetFaces.Add((fn, Vector3.Dot(fn, f.C[0].P), fMin - new Vector3(PlaneTol), fMax + new Vector3(PlaneTol)));
+        }
+        if (targetFaces.Count == 0) return shapes;
+
+        var targetTris = original.SelectMany(f => FanTris(f.C.Select(c => c.P).ToList())).Where(t => !t.Degenerate).ToList();
+        var windingTris = windingTargetVerts != null && windingTargetFaces != null
+            ? windingTargetFaces.SelectMany(f => FanTris(f.Select(i => windingTargetVerts[i]).ToList())).Where(t => !t.Degenerate).ToList()
+            : targetTris;
+        var windingGrid = windingTris.Count > 0 ? new TriGrid(windingTris) : null;
+        bool fastRay = (!open || windingTargetClosed) && windingGrid != null;
+        bool IsInsideTarget(Vector3 p) => fastRay ? windingGrid!.EnclosedByRay(p) : Math.Abs(Winding(windingTris, p)) >= 0.75;
+
+        var output = new List<Solid>(shapes.Count);
+        foreach (var s in shapes)
+        {
+            int fc = s.Faces.Count;
+            var fNorm = new Vector3[fc];
+            var fD = new float[fc];
+            var isFlush = new bool[fc];
+            int flushCount = 0;
+
+            for (int fi = 0; fi < fc; fi++)
+            {
+                var f = s.Faces[fi];
+                if (f.Length < 3) continue;
+                var pts = f.Select(vi => s.Verts[vi]).ToList();
+                var n = HoleRing.Normal(pts);
+                if (n.LengthSquared() < 1e-14f) continue;
+                n = Vector3.Normalize(n);
+                fNorm[fi] = n;
+                fD[fi] = Vector3.Dot(n, pts[0]);
+
+                var cMin = new Vector3(float.MaxValue);
+                var cMax = new Vector3(float.MinValue);
+                var centre = Vector3.Zero;
+                for (int k = 0; k < pts.Count; k++) { cMin = Vector3.Min(cMin, pts[k]); cMax = Vector3.Max(cMax, pts[k]); centre += pts[k]; }
+                centre /= pts.Count;
+
+                bool matchesTarget = false;
+                for (int ti = 0; ti < targetFaces.Count; ti++)
+                {
+                    var tf = targetFaces[ti];
+                    if (Vector3.Dot(n, tf.N) < NormalDot) continue;
+                    if (MathF.Abs(Vector3.Dot(tf.N, centre) - tf.D) > PlaneTol) continue;
+                    if (!Overlaps(cMin, cMax, tf.Min, tf.Max)) continue;
+                    matchesTarget = true;
+                    break;
+                }
+                if (matchesTarget && !IsInsideTarget(centre + n * ProbeDist))
+                {
+                    isFlush[fi] = true;
+                    flushCount++;
+                }
+            }
+
+            if (flushCount == 0) { output.Add(s); continue; }
+
+            // Group connected coplanar flush cap faces via shared undirected edges.
+            var edgeFaces = new Dictionary<(int, int), List<int>>();
+            for (int fi = 0; fi < fc; fi++)
+            {
+                if (!isFlush[fi]) continue;
+                var f = s.Faces[fi];
+                for (int k = 0; k < f.Length; k++)
+                {
+                    var key = Key(f[k], f[(k + 1) % f.Length]);
+                    if (!edgeFaces.TryGetValue(key, out var l)) edgeFaces[key] = l = new();
+                    l.Add(fi);
+                }
+            }
+
+            var visited = new bool[fc];
+            var groups = new List<List<int>>();
+            for (int fi = 0; fi < fc; fi++)
+            {
+                if (!isFlush[fi] || visited[fi]) continue;
+                var grp = new List<int>();
+                var queue = new Queue<int>();
+                visited[fi] = true;
+                queue.Enqueue(fi);
+                while (queue.Count > 0)
+                {
+                    int cur = queue.Dequeue();
+                    grp.Add(cur);
+                    var f = s.Faces[cur];
+                    for (int k = 0; k < f.Length; k++)
+                    {
+                        var key = Key(f[k], f[(k + 1) % f.Length]);
+                        if (!edgeFaces.TryGetValue(key, out var nbrs)) continue;
+                        foreach (int nb in nbrs)
+                            if (!visited[nb] && Vector3.Dot(fNorm[cur], fNorm[nb]) >= NormalDot && MathF.Abs(fD[cur] - fD[nb]) <= PlaneTol)
+                            {
+                                visited[nb] = true;
+                                queue.Enqueue(nb);
+                            }
+                    }
+                }
+                groups.Add(grp);
+            }
+
+            var newVerts = s.Verts.ToList();
+            var newFaces = s.Faces.Select(f => f.ToArray()).ToList();
+            var newThick = s.Thickness.Select(t => t.ToArray()).ToList();
+            var newModes = s.Modes.Select(m => m.ToArray()).ToList();
+
+            // Precompute non-flush face normals per vertex so perpendicular side walls extend continuously in place
+            // without introducing a sub-millimetre seam strip at a slightly tilted flush boundary.
+            var vertNonCapNormals = new Dictionary<int, List<Vector3>>();
+            for (int fi = 0; fi < fc; fi++)
+            {
+                if (isFlush[fi]) continue;
+                var f = s.Faces[fi];
+                if (f.Length < 3) continue;
+                var n = fNorm[fi];
+                if (n.LengthSquared() < 1e-14f) continue;
+                for (int k = 0; k < f.Length; k++)
+                {
+                    if (!vertNonCapNormals.TryGetValue(f[k], out var list)) vertNonCapNormals[f[k]] = list = new();
+                    list.Add(n);
+                }
+            }
+
+            foreach (var grp in groups)
+            {
+                var nSum = Vector3.Zero;
+                foreach (int fi in grp) nSum += fNorm[fi];
+                if (nSum.LengthSquared() < 1e-14f) continue;
+                var nGrp = Vector3.Normalize(nSum);
+
+                var dirEdgeOwner = new Dictionary<(int, int), (int Fi, int Ka, int Kb)>();
+                var grpVerts = new HashSet<int>();
+                foreach (int fi in grp)
+                {
+                    var f = newFaces[fi];
+                    for (int k = 0; k < f.Length; k++)
+                    {
+                        grpVerts.Add(f[k]);
+                        dirEdgeOwner.TryAdd((f[k], f[(k + 1) % f.Length]), (fi, k, (k + 1) % f.Length));
+                    }
+                }
+
+                // If every non-cap face touching this cap group is perpendicular to nGrp (boxes, cylinders, extruded
+                // prisms), shift the cap vertices in place so side walls stay continuous with zero seam strips.
+                bool allPerp = true;
+                foreach (int v in grpVerts)
+                {
+                    if (!vertNonCapNormals.TryGetValue(v, out var nList)) continue;
+                    for (int i = 0; i < nList.Count; i++)
+                        if (MathF.Abs(Vector3.Dot(nList[i], nGrp)) > 0.05f) { allPerp = false; break; }
+                    if (!allPerp) break;
+                }
+
+                if (allPerp)
+                {
+                    foreach (int v in grpVerts)
+                        newVerts[v] += nGrp * Overshoot;
+                    continue;
+                }
+
+                // Otherwise (tapered/beveled side walls), duplicate cap vertices shifted +15 mm and add side-skirt quads.
+                var remap = new Dictionary<int, int>();
+                foreach (int fi in grp)
+                {
+                    var f = newFaces[fi];
+                    for (int k = 0; k < f.Length; k++)
+                    {
+                        int v = f[k];
+                        if (!remap.TryGetValue(v, out int nv))
+                        {
+                            nv = newVerts.Count;
+                            newVerts.Add(newVerts[v] + nGrp * Overshoot);
+                            remap[v] = nv;
+                        }
+                        f[k] = nv;
+                    }
+                }
+
+                // Bridge each outer boundary edge (a -> b) of the cap group with a 4-corner side-skirt quad (a, b, b', a').
+                foreach (var (edge, owner) in dirEdgeOwner)
+                {
+                    if (dirEdgeOwner.ContainsKey((edge.Item2, edge.Item1))) continue;
+                    int a = edge.Item1, b = edge.Item2;
+                    int ap = remap[a], bp = remap[b];
+                    float ta = newThick[owner.Fi][owner.Ka], tb = newThick[owner.Fi][owner.Kb];
+                    byte ma = newModes[owner.Fi][owner.Ka], mb = newModes[owner.Fi][owner.Kb];
+                    newFaces.Add(new[] { a, b, bp, ap });
+                    newThick.Add(new[] { ta, tb, tb, ta });
+                    newModes.Add(new[] { ma, mb, mb, ma });
+                }
+            }
+
+            output.Add(new Solid(newVerts, newFaces, newThick, newModes));
+        }
+        return output;
     }
 
     /// Two faces in the same plane with the same armour all over, which can be rebuilt as one.
@@ -902,6 +1459,111 @@ public static class MeshCut
     {
         for (int k = 0; k < 4; k++) if (((te >> (16 * k)) & 0xFFFF) == 0xFFFF) te &= ~(0xFFFFUL << (16 * k));
         return JsonValue.Create(te);
+    }
+
+    /// Fast (< 0.5 ms) exact triangle-triangle intersection segments between two meshes in the same coordinate space,
+    /// using TriGrid broadphase + segment clipping, deduplicated for live 3D Amber viewport preview.
+    public static List<(Vector3 A, Vector3 B)> IntersectionSegments(
+        IReadOnlyList<Vector3> vertsA, IReadOnlyList<int[]> facesA,
+        IReadOnlyList<Vector3> vertsB, IReadOnlyList<int[]> facesB)
+    {
+        var segments = new List<(Vector3 A, Vector3 B)>();
+        if (vertsA.Count < 3 || facesA.Count == 0 || vertsB.Count < 3 || facesB.Count == 0)
+            return segments;
+
+        var trisA = new List<Tri>(facesA.Count * 2);
+        foreach (var f in facesA)
+            for (int k = 1; k + 1 < f.Length; k++)
+            {
+                var t = new Tri(vertsA[f[0]], vertsA[f[k]], vertsA[f[k + 1]]);
+                if (!t.Degenerate) trisA.Add(t);
+            }
+        var trisB = new List<Tri>(facesB.Count * 2);
+        foreach (var f in facesB)
+            for (int k = 1; k + 1 < f.Length; k++)
+            {
+                var t = new Tri(vertsB[f[0]], vertsB[f[k]], vertsB[f[k + 1]]);
+                if (!t.Degenerate) trisB.Add(t);
+            }
+        if (trisA.Count == 0 || trisB.Count == 0) return segments;
+
+        var gridB = new TriGrid(trisB);
+        var seen = new HashSet<((long, long, long), (long, long, long))>();
+
+        foreach (var ta in trisA)
+        {
+            var nearB = gridB.Near(ta.Min, ta.Max, Eps);
+            foreach (var tb in nearB)
+            {
+                if (!TryTriTriSegment(ta, tb, out var p0, out var p1)) continue;
+                if (Vector3.DistanceSquared(p0, p1) < 1e-10f) continue;
+                var key = BooleanSeamMath.SegmentKey(p0, p1, 2e-4f);
+                if (seen.Add(key)) segments.Add((p0, p1));
+            }
+        }
+        return segments;
+    }
+
+    static bool TryTriTriSegment(Tri ta, Tri tb, out Vector3 segA, out Vector3 segB)
+    {
+        segA = segB = Vector3.Zero;
+        // Intersection line direction of the two triangle planes.
+        var dir = Vector3.Cross(ta.Plane.N, tb.Plane.N);
+        float dirLenSq = dir.LengthSquared();
+        if (dirLenSq < 1e-10f) return false; // coplanar or parallel
+
+        if (!TryTriPlaneInterval(ta, tb.Plane, out var a0, out var a1)) return false;
+        if (!TryTriPlaneInterval(tb, ta.Plane, out var b0, out var b1)) return false;
+
+        var uDir = dir / MathF.Sqrt(dirLenSq);
+        float ta0 = Vector3.Dot(a0, uDir), ta1 = Vector3.Dot(a1, uDir);
+        if (ta0 > ta1) { (ta0, ta1) = (ta1, ta0); (a0, a1) = (a1, a0); }
+        float tb0 = Vector3.Dot(b0, uDir), tb1 = Vector3.Dot(b1, uDir);
+        if (tb0 > tb1) { (tb0, tb1) = (tb1, tb0); (b0, b1) = (b1, b0); }
+
+        float lo = MathF.Max(ta0, tb0);
+        float hi = MathF.Min(ta1, tb1);
+        if (hi - lo <= 1e-5f) return false;
+
+        segA = ta0 >= tb0 ? a0 : b0;
+        segB = ta1 <= tb1 ? a1 : b1;
+        return true;
+    }
+
+    static bool TryTriPlaneInterval(Tri t, Plane plane, out Vector3 p0, out Vector3 p1)
+    {
+        p0 = p1 = Vector3.Zero;
+        float d0 = plane.Dist(t.A), d1 = plane.Dist(t.B), d2 = plane.Dist(t.C);
+        if ((d0 > Eps && d1 > Eps && d2 > Eps) || (d0 < -Eps && d1 < -Eps && d2 < -Eps))
+            return false;
+
+        int count = 0;
+        Vector3 q0 = Vector3.Zero, q1 = Vector3.Zero;
+        void AddPt(Vector3 pt)
+        {
+            if (count == 0) { q0 = pt; count = 1; }
+            else if (Vector3.DistanceSquared(q0, pt) > 1e-12f)
+            {
+                if (count == 1) { q1 = pt; count = 2; }
+                else if (Vector3.DistanceSquared(q0, pt) > Vector3.DistanceSquared(q0, q1)) q1 = pt;
+            }
+        }
+        void Edge(Vector3 a, float da, Vector3 b, float db)
+        {
+            if (MathF.Abs(da) <= Eps) AddPt(a);
+            if (MathF.Abs(db) <= Eps) AddPt(b);
+            if ((da > Eps && db < -Eps) || (da < -Eps && db > Eps))
+            {
+                float s = da / (da - db);
+                AddPt(a + (b - a) * s);
+            }
+        }
+        Edge(t.A, d0, t.B, d1);
+        Edge(t.B, d1, t.C, d2);
+        Edge(t.C, d2, t.A, d0);
+        if (count < 2) return false;
+        p0 = q0; p1 = q1;
+        return true;
     }
 
     static JsonObject Clone(JsonNode node) => JsonNode.Parse(node.ToJsonString())!.AsObject();

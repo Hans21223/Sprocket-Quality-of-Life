@@ -45,13 +45,15 @@ public static class FaceMerge
     const float SameWay = 0.94f;
 
     /// `faces`: every face of the mesh (vertex indices, each in its own turning order); `selected`: the ones to merge;
-    /// `loose`: edges no face uses (their points stay).
-    public static List<Group> Plan(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, ISet<int> selected, ISet<(int, int)> loose, SidePoints sides)
+    /// `loose`: edges no face uses (their points stay); `maxAngleDegrees`: max angle between faces in one patch (default 20°).
+    public static List<Group> Plan(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, ISet<int> selected, ISet<(int, int)> loose, SidePoints sides, float maxAngleDegrees = 20f)
     {
         if (selected.Count == 0) return new();
         if (selected.Any(f => f < 0 || f >= faces.Count) || pos.Any(p => !float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) ||
             faces.Any(f => f.Length < 3 || f.Distinct().Count() != f.Length || f.Any(v => v < 0 || v >= pos.Count)))
             return new() { new Group(selected.ToList(),new(),new(),new(),new(),"the selection or mesh contains invalid points or faces") };
+        float angleDeg = Math.Clamp(float.IsFinite(maxAngleDegrees) ? maxAngleDegrees : 20f, 0.5f, 89f);
+        float cosLimit = MathF.Cos(angleDeg * (MathF.PI / 180f));
         var chosen = new HashSet<int>(selected);
         var lines = new HashSet<(int, int)>(); // edges of a line being taken out: faces across them may join
         var edgeFaces = new Dictionary<(int, int), List<int>>();
@@ -68,7 +70,7 @@ public static class FaceMerge
         var loosePoints = loose.SelectMany(e => new[] { e.Item1, e.Item2 }).ToHashSet();
         while (true)
         {
-            var patches = Patches(pos, faces, chosen, selected, lines, loose, sides == SidePoints.RunPast, out var others);
+            var patches = Patches(pos, faces, chosen, selected, lines, loose, sides == SidePoints.RunPast, cosLimit, angleDeg, out var others);
             // A straight side point that only unchosen faces keep: take its line on through them, then look again.
             var was = chosen.ToHashSet();
             if (sides == SidePoints.TakeOutLine && chosen.Count < selected.Count + 5000) // ponytail: cap on how far lines run
@@ -95,7 +97,7 @@ public static class FaceMerge
     /// Splits the chosen faces into flat patches and plans each one. Faces the player didn't select only join across
     /// `lines`. `others`: points of unchosen faces.
     static List<Patch> Patches(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, HashSet<int> chosen, ISet<int> selected,
-                               HashSet<(int, int)> lines, ISet<(int, int)> loose, bool runPast, out HashSet<int> others)
+                               HashSet<(int, int)> lines, ISet<(int, int)> loose, bool runPast, float cosLimit, float angleDeg, out HashSet<int> others)
     {
         var keepEdges = new HashSet<(int, int)>(loose);
         others = new HashSet<int>();
@@ -113,7 +115,7 @@ public static class FaceMerge
         // An edge inside a patch: two chosen faces run it opposite ways, lie flat to each other, nothing else uses it,
         // and both were selected or it's part of a line being taken out.
         bool Inner((int, int) key) => uses[key] is { Count: 2 } u && u[0].From == u[1].To && !keepEdges.Contains(key) &&
-                                      Vector3.Dot(normals[u[0].Face], normals[u[1].Face]) >= SameWay &&
+                                      Vector3.Dot(normals[u[0].Face], normals[u[1].Face]) >= cosLimit &&
                                       (selected.Contains(u[0].Face) && selected.Contains(u[1].Face) || lines.Contains(key));
         var parent = chosen.ToDictionary(f => f, f => f);
         int Find(int x)
@@ -124,7 +126,7 @@ public static class FaceMerge
         }
         foreach (var key in uses.Keys.Where(Inner))
             parent[Find(uses[key][0].Face)] = Find(uses[key][1].Face);
-        var patches = chosen.OrderBy(f => f).GroupBy(Find).Select(g => Outline(pos, faces, g.ToList(), Inner)).ToList();
+        var patches = chosen.OrderBy(f => f).GroupBy(Find).Select(g => Outline(pos, faces, g.ToList(), Inner, cosLimit, angleDeg)).ToList();
 
         // Points a patch left alone still uses stay; a patch whose fill fails is left alone too, then try again.
         var keep = new HashSet<int>(others);
@@ -164,7 +166,7 @@ public static class FaceMerge
 
     /// A patch's outline loops (face sides whose edge isn't inside it, chained head to tail in the faces' own turning),
     /// the points inside it, and its average direction.
-    static Patch Outline(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, List<int> members, Func<(int, int), bool> inner)
+    static Patch Outline(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, List<int> members, Func<(int, int), bool> inner, float cosLimit, float angleDeg)
     {
         var p = new Patch { Faces = members };
         foreach (int f in members) p.Points.UnionWith(faces[f]);
@@ -194,7 +196,7 @@ public static class FaceMerge
         p.Inside = p.Points.Except(next.Keys).ToHashSet();
         foreach (int f in members) p.Normal += Newell(pos, faces[f]);
         p.Normal = Vector3.Normalize(p.Normal);
-        if (members.Any(f => Vector3.Dot(Vector3.Normalize(Newell(pos, faces[f])), p.Normal) < SameWay)) p.Why = "its faces curve more than 20°";
+        if (members.Any(f => Vector3.Dot(Vector3.Normalize(Newell(pos, faces[f])), p.Normal) < cosLimit)) p.Why = $"its faces curve more than {angleDeg:0.#}°";
         return p;
     }
 

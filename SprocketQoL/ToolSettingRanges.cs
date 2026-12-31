@@ -8,7 +8,11 @@ internal static class ToolSettingRanges
         (double min, double max) range = field switch
         {
             "segments" => (4, 96), "sizePercent" => (10, 300),
-            "insetMm" or "bevelMm" or "smoothMm" or "filletRadiusMm" => (1, 500),
+            "insetMm" => (1, 500),
+            "bevelMm" or "smoothMm" or "filletRadiusMm" => (1, 2000),
+            "bevelSegments" => (1, 16),
+            "edgeProfilePct" => (0, 100),
+            "sharpCreaseDeg" => (5, 175),
             "extrudeMm" => (-1000, 1000),
             "smoothSegments" or "filletSegments" or "splitSections" => (2, 16),
             "loopCuts" => (1, 16), "loopOffset" => (1, 99), "filletControlMm" => (.1, 20),

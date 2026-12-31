@@ -12,7 +12,7 @@ public static class BevelEdges
         HashSet<(int, int)> OriginalHardEdges, HashSet<(int, int)> HardEdges, HashSet<(int, int)> SmoothEdges);
 
     public static SmoothingResult Smoothing(IReadOnlyList<Vector3> positions, IReadOnlyList<int[]> faces,
-        MeshPlans.Rebuild plan, ISet<(int, int)> roundedEdges, float oldAngleDegrees)
+        MeshPlans.Rebuild plan, ISet<(int, int)> roundedEdges, float oldAngleDegrees, bool hardOuterSeams = false)
     {
         float oldAngle = float.IsFinite(oldAngleDegrees) ? Math.Max(0, oldAngleDegrees) : 0;
         // Below 0.5 degrees the native builder skips normal averaging entirely,
@@ -55,9 +55,16 @@ public static class BevelEdges
             bool ac = after[a].Curved, bc = after[b].Curved;
             if (!ac && !bc) continue;
             // A cylindrical strip can end against a perpendicular plate: that seam
-            // must not join the smooth fan. Its tangent seam meets its own source plane.
-            bool tangent = ac && bc || ac && Angle(normals[b], originalNormals[after[a].Source]) <= 0.05f
-                || bc && Angle(normals[a], originalNormals[after[b].Source]) <= 0.05f;
+            // must not join the smooth fan. Its tangent seam meets its own source plane
+            // (with <= 3 deg allowance for mildly warped Sprocket quads). Concave coves
+            // with hardOuterSeams only smooth interior curve seams.
+            bool tangent = hardOuterSeams
+                ? (ac && bc)
+                : (ac && bc
+                   || ac && !bc && (Angle(normals[b], originalNormals[after[a].Source]) <= 0.05f
+                                    || (after[b].Source == after[a].Source && Angle(normals[b], originalNormals[after[b].Source]) <= 3.0f))
+                   || bc && !ac && (Angle(normals[a], originalNormals[after[b].Source]) <= 0.05f
+                                    || (after[a].Source == after[b].Source && Angle(normals[a], originalNormals[after[a].Source]) <= 3.0f)));
             if (tangent)
             {
                 smooth.Add(edge);

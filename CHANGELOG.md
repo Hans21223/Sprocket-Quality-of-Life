@@ -1,3 +1,47 @@
+# Quality of Life 2.0.0
+
+Major QoL 2.0 release built for Sprocket 0.2.55+ (Unity 6 HDRP / IL2CPP):
+
+### New Features & Major Overhauls
+
+- **Native Bottom Viewport Toolbar & Drop-Up Menus:** Cloned native Sprocket bottom-bar icon tiles with matching dark-charcoal / warm-bronze states, bold base-game-matched vector icons, native tooltips, scroll-wheel parameter tuning, and native-styled `[▲]` drop-up settings popovers:
+  - **Left — Transform & Snap:** `[Gizmo Space][↻ Crease Plate][Proportional]` | `[0.5 mm Grid][Predict Snap][Relative Snap][Rotation Snap][▲]` | conditional `[↺ Reset All]`.
+  - **Right — View & Lighting:** `[Isolate][Ortho][Turret Arcs][Hide Outline]` | `[Fullbright][Flashlight][No Shadows][▲]`.
+  - Anchored strictly to native bottom-bar tiles (never shifts when opening Sprocket's `COM / Selection` menu) and automatically hides duplicate top-center status pills (toggleable in **Mod Options > General**).
+- **Radial Wheel Quick Menu & Visual Customizer (`Ctrl + Left-Click`):** Procedural GL-rendered 8-slice radial wheel with blossoming outer sub-rings, Tap / Hold-and-Flick execution, scroll-to-adjust on parametric tools, `Shift+R` Repeat Last, Classic List fallback in **Mod Options > Quick Menu**, and a visual wheel-shaped **Customize Wheel...** editor.
+- **Boolean 2.0, Core Topology Cleaner & 1-Click Fitted Cutter Box:**
+  - All 6 Boolean modes (`Through-Hole`, `Recess`, `Overlap`, `Union`, `Cast Weld`, `Slice`) inside one live floating **BOOLEAN** popup with live 3D Amber intersection outline, instant mode switching, `Keep cutter` toggle, and `< 2 ms` post-weld seam scrubbing (`Cast Fillet`, `Chamfer`, `Weld Bead`).
+  - **Core Topology Overhaul:** Universal `BooleanMeshCleaner` (priority welding, 1D ribbon zipper, `ZeroNormal` eliminator, collinear dissolve, quad re-pairing), `Auto (smart)` fill mode, pre-cut coincident snap & `+15 mm` flush-cap overshoot, figure-8 outline recovery, and 1-click **Heal Mesh (Duplicates & Zero-Area)** under **Mesh Health**.
+  - **1-Click Cut Recess / Hole for This Part & Spawn Fitted Cutter Box:** Works directly on non-add-on parts (mantlets, hatches, cupolas, cannons) with oriented plate-aligned bounds and gun-barrel slab clamping.
+  - **10×–20× Faster Boolean Execution:** Minimal-stub mesh deserialization (`~60 KB` instead of full vehicle) and in-place `VehicleOp` swaps with full `Ctrl+Z` undo.
+- **Bridge / Loft 2.0 & Interactive 3D Curve Gizmo:** Unequal-count edge bridging, 3+ rib lofting, `Grid Fill`, `Canvas Boot`, `Start Angle (°)` / `End Angle (°)`, `Arch`, `Profile`, `Bulge` + direction flip, `Twist`, and interactive 3D viewport curve handles with live 60 FPS preview.
+- **Cloth & Camo Net 2.0:** Live background-threaded 3D falling cloth preview (`Space` / click to freeze mid-drape) with 4 modes: **Shape-Preserving Tarp + Pinning**, **Camo Net 2.0** (3D Barracuda scrim / diamond / square with ragged borders), **Gun Mantlet Canvas Boot**, and **Conformable Rolled Tarp / Bedroll with Straps**.
+- **3D Modeling Pack, Plate-Angle Transform Widgets & Angle Protractor:**
+  - **Plate-Angle Transform Gizmo (`,` / `Alt+,`):** Aligns Sprocket's native Move/Rotate/Scale gizmo to sloped armour plates for **both vehicle parts and mesh creases**, plus `Global / Local / Normal / Ref` modes, `X·X` / `Y·Y` / `Z·Z` axis double-tap, and a 3D Amber reference face outline + 80 mm normal tick.
+  - **3D Viewport Angle Protractor & `Set Exact Angle (°)`:** Live angle readout between edges/faces with exact-angle rotation.
+  - **New Mesh & CAD Tools:** Interactive **Knife (`K`)** & **Bisect Plane Cut**, **Spin / Lathe**, **Edge-Path Tube / Pipe**, **Shell / Spaced Armour**, **3D RHA Weld Bead** generator, **Symmetrize (`+X ↔ -X`)**, **Tris-to-Quads**, **Poke Face**, **LoopTools** (`Relax`, `Space`, `Arc Bend`), **Smart Selection** (`Shortest Path`, `Edge Ring`, `Boundary Loop`, `Grow / Shrink`, `Checker / Louvre`), **Flush-Mount to Face**, **Shrinkwrap**, and **3D Reference Blueprints**.
+- **Paint Per Part 2.0 (`Alt+P`):** Floating pure-GL HSV Paint Studio + live 3D **RMB Click-to-Paint / LMB Drag-Sweep Brush** (`Alt+RMB` eyedropper, 1 coalesced `Ctrl+Z` undo step per stroke), Smart Fill scopes (`Sweep`, `Same Type`, `Branch`, `Bucket`), 7 military Tank Material Styles, cross-vehicle saved swatches, `#RRGGBB` hex input, and native `Fuel`/`Powertrain` slot preservation.
+- **Edge Rounding 2.0 (`Bevel`, `Smooth Edge`, `Fillet`):**
+  - Warped-quad `2.5 mm` Fillet tolerance with automatic `Smooth Bevel` fallback, dent-free curved 3-way corner patches on sloped armour, **Clamp Overlap (`C`, default ON)**, auto-skip of `0°` coplanar diagonals, **Profile (`0–100%`)** (concave cove ↔ circular arc ↔ cast superellipse bulge), and up to **2,000 mm** rounding radius.
+  - Compact mode-switched **Edge rounding** inspector with 1-click **Select sharp edges (`≥ 30°`)** & **Select Rounded Faces**, `< 0.2 ms` pure-C# live drag & 60 FPS popup scrub previews, `V` + Scroll segment adjustment (`1–16`), and live Mode switching inside the floating `EDGE ROUNDING` popup.
+- **Drawing Sheet Studio & Edge Detection 2.0 (`F9`):**
+  - Live interactive preview window with `Clean`, `Book Print`, `Vintage Manual`, and `Technical Blue` presets, custom `#RRGGBB` background color picker (with automatic bright-white ink on dark backgrounds), paper tone & grain, brightness/contrast/saturation/warmth, instant gun/turret arc toggles without re-capture, and 1:1 pan/zoom.
+  - **Background Grid on All 4 Tabs:** `[Grid: OFF / Behind / Over]` (`Grid: Behind` stops grid lines cleanly behind the tank silhouette on `Colour`, `Lines`, `See-Through`, and `Blueprint`), plus **Grid strength** and **Grid darkness** sliders and **Line thickness (`1–4 px`)** WYSIWYG full-res export parity.
+  - **CAD Edge Detection 2.0:** Tangent-plane hidden-line removal (fixes `130 mm` gun barrel & wheel silhouette self-occlusion), `Mesh.normals` smooth-vs-hard classification (keeps smooth cylinders rib-free while drawing `15°–49°` armour seams and `140°` acute wedge beaks), connected `< 75 mm` island rivet detection (`[Rivets: OFF / ON]`), 2-tier ISO 128 technical pen hierarchy (keeps track treads crisp), and an instant live **Crease angle (`5°–60°`)** slider.
+- **Tabbed Inspector, Passive Performance Sweep & Unstable Update Channel:** Compact 4-tab `Quality of Life` card (`Build`, `Shape`, `Paint`, `Studio`), clickable 3D Proportional sphere tag, live 3D **Array / Radial Cloner** & **Scatter 2.0** popups with `Ctrl+Z` undo, in-place `Ctrl+Z` **Set Pivot / Origin**, live drag & popups for **Split Face**, **Circle**, **Merge Faces**, and **Set Length**, fuzzy `Ctrl+Space` search, transmission speed baseline pinning, 11 passive performance optimizations (zero `OnGUI` overhead during Combat/Test Drive, stationary-cursor mesh hover caching, zero-alloc gizmo/turret/bounds caching), and **Stable / Unstable** auto-updater channels (tracking ongoing offline/pre-release updates on `Unstable`).
+
+### Bug Fixes & Stability
+
+- **Fixed Boolean Topology Defects:** Eliminated zero-area sliver faces, duplicate vertex artifacts, mangled sloped-plate triangulation, and black normals on Boolean cuts, recesses, and unions.
+- **Eliminated Boolean Freezes & Full Reloads on Large Vehicles:** Replaced slow full-blueprint reloads with minimal-stub in-place `VehicleOp` swaps (`~50–190 ms`) with full `Ctrl+Z` undo.
+- **Eliminated Full Reloads on `Set Origin` and `Scatter`:** Both operations now apply instantaneously in-place with single-step `Ctrl+Z` undo instead of reloading the entire vehicle.
+- **Fixed Cloth & Camo Net 1.x Limitations & Artifacts:** Resolved rotated add-on ribbon collapse, gun-barrel clipping, non-uniform scale distortion, whip antenna snagging, and slow post-drape reloads (post-drape tweaks now update live in `< 3 ms`).
+- **Fixed Bridge 1.x Twist & Collapse:** Resolved unintended twisting and collapsed faces when bridging curved or unequal-count edge loops.
+- **Fixed Silent Persistent Modes (`Proportional` & `0.5 mm Grid`):** Proportional Editing (`O`) and `0.5 mm` fine grid no longer stay silently active across sessions without a clear viewport indicator and 1-click reset.
+- **Eliminated Drawing Sheet (`F9`) Re-Capture Overhead:** Toggling gun/turret motion arcs, presets, styling, or custom background colors now updates live in the Drawing Sheet Studio without slow full re-captures.
+- **Improved Paint Per Part Safety & Workflow:** Replaced tedious per-part inspector clicking with a 3D viewport paint brush + Paint Studio while preserving native `Fuel` and `Powertrain` paint slots.
+- **Full Unity 6 / IL2CPP Compatibility:** Replaced legacy IMGUI controls across all QoL floating windows, overlays, and tooltips with pure GL + native UI rendering for Sprocket 0.2.55+ (Unity 6 HDRP / IL2CPP).
+
 # Quality of Life 1.13.2
 
 - **Mirror rivets fix:** fixed runaway duplicate rivet spawning/crashes when riveting with Symmetry enabled, and ensured mirrored rivets apply reliably onto symmetric plates in a single `Ctrl+Z` undo step.

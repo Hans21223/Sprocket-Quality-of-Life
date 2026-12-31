@@ -40,11 +40,13 @@ internal static class Updater
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("SprocketQoL-updater/" + current); // GitHub's API refuses requests without one
-        var release = UpdateRules.Newest(await http.GetStringAsync($"https://api.github.com/repos/{UpdateRules.Repo}/releases?per_page=30"), game);
+        bool unstable = string.Equals(Plugin.UpdateChannel?.Value, "Unstable", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Plugin.UpdateChannel?.Value, "Beta", StringComparison.OrdinalIgnoreCase);
+        var release = UpdateRules.Newest(await http.GetStringAsync($"https://api.github.com/repos/{UpdateRules.Repo}/releases?per_page=30"), game, unstable);
         if (release == null || UpdateRules.Compare(release.Version, current) <= 0)
         {
-            Plugin.ModLog.LogInfo($"QOL_UPDATE up to date: {current} (newest for game {game}: {release?.Version ?? "none"})");
-            return $"Up to date ({current}).";
+            Plugin.ModLog.LogInfo($"QOL_UPDATE up to date: {current} ({(unstable ? "Unstable" : "Stable")} channel, newest for game {game}: {release?.Version ?? "none"})");
+            return $"Up to date ({current}, {(unstable ? "Unstable" : "Stable")}).";
         }
         string sha = UpdateRules.Sha(await http.GetStringAsync(release.ShaUrl)) ?? throw new InvalidDataException("the release checksum file (.sha256) could not be read");
         byte[] zip = await http.GetByteArrayAsync(release.ZipUrl);

@@ -12,28 +12,37 @@ internal static class DrawingOptions
         for (int c = 0; c < 3; c++) rgb[q + c] = (byte)MathF.Round(rgb[q + c] * (1 - strength) + grey * strength);
     }
     internal static string Weight(float kg) => float.IsFinite(kg) && kg > 0 ? (kg / 1000).ToString("0.##", CultureInfo.InvariantCulture) + " t" : "";
-    internal static byte[] Blueprint(byte[] lines, int width = 0, int height = 0, int gridStep = 0, float gridStrength = 0.2f)
+    internal static byte[] Blueprint(byte[] lines, int width = 0, int height = 0, int gridStep = 0, float gridStrength = 0.2f, float gridDarkness = 1f, int gridLineWidth = 1, bool[]? gridMaskOut = null)
     {
         if (lines.Length % 3 != 0) throw new ArgumentException("Blueprint input must contain complete RGB pixels.");
         if (gridStep > 0 && (width <= 0 || height <= 0 || (long)width * height * 3 != lines.Length))
             throw new ArgumentException("Blueprint grid dimensions must match the image.");
         gridStrength = float.IsFinite(gridStrength) ? Math.Clamp(gridStrength, 0, 1) : 0.2f;
+        gridDarkness = float.IsFinite(gridDarkness) ? Math.Clamp(gridDarkness, 0, 1) : 1f;
+        int lw = gridStep > 0 ? Math.Clamp(gridLineWidth, 1, Math.Max(1, gridStep / 2)) : 1;
+        bool useMask = gridMaskOut != null && width > 0 && height > 0 && gridMaskOut.Length == width * height;
         var blue = new byte[lines.Length];
         byte[] paper = { 19, 55, 91 }, ink = { 230, 245, 255 };
+        byte[] gridTarget =
+        {
+            (byte)MathF.Round(65f + (ink[0] - 65f) * gridDarkness),
+            (byte)MathF.Round(110f + (ink[1] - 110f) * gridDarkness),
+            (byte)MathF.Round(155f + (ink[2] - 155f) * gridDarkness),
+        };
         for (int p = 0; p < lines.Length; p += 3)
         {
             float grid = 0;
-            if (gridStep > 0)
+            if (gridStep > 0 && (!useMask || !gridMaskOut![p / 3]))
             {
                 int x = p / 3 % width, y = p / 3 / width;
-                bool vertical = x % gridStep == 0, horizontal = y % gridStep == 0;
+                bool vertical = (x % gridStep) < lw, horizontal = (y % gridStep) < lw;
                 if (vertical || horizontal)
                     grid = gridStrength * ((vertical && x / gridStep % 4 == 0 || horizontal && y / gridStep % 4 == 0) ? 1 : 0.45f);
             }
             // Grid is paper decoration beneath the ink, so it cannot darken text or vehicle contours.
             for (int c = 0; c < 3; c++)
             {
-                int background = paper[c] + (int)((ink[c] - paper[c]) * grid);
+                int background = paper[c] + (int)((gridTarget[c] - paper[c]) * grid);
                 blue[p + c] = (byte)(background + (ink[c] - background) * (255 - lines[p]) / 255);
             }
         }

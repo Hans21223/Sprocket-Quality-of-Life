@@ -167,7 +167,7 @@ public static class MeshPlans
 
     /// Whether a quad's opposite sides cross (a bow tie), seen along `facing`: its facing summed over the two halves can
     /// still look right. Hollow-cornered (concave) quads don't cross and pass.
-    static bool SidesCross(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 facing)
+    internal static bool SidesCross(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 facing)
     {
         var n = Vector3.Normalize(facing);
         var u = Vector3.Normalize(Vector3.Cross(n, MathF.Abs(n.X) < 0.9f ? Vector3.UnitX : Vector3.UnitY));
@@ -520,7 +520,46 @@ public static class MeshPlans
     /// The selected edges become chamfer strips `width` wide on each side. Where bevelled edges meet, each fan of faces
     /// between them gets its own copy of the point, slid along its own edge; where three or more meet, a cap face closes
     /// the corner. A bevelled edge ending at a point with no other bevelled edge cuts the faces there in (like Blender).
-    public static Rebuild Bevel(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges, float width, int segments = 1)
+    public static Rebuild Bevel(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges,
+        float width, int segments = 1, float profile = 0.5f, bool clampOverlap = false)
+        => BevelWithInfo(pos, faces, edges, width, segments, profile, clampOverlap, out _, out _);
+
+    public static Rebuild BevelWithInfo(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges,
+        float width, int segments, float profile, bool clampOverlap, out float appliedWidth, out bool clamped)
+    {
+        appliedWidth = width;
+        clamped = false;
+        var edgeList = edges as IReadOnlyList<(int A, int B)> ?? edges.ToList();
+        var plan = BevelCore(pos, faces, edgeList, width, segments, profile);
+        if (plan.Why == null || !clampOverlap || !float.IsFinite(width) || width <= 0)
+            return plan;
+
+        // Binary-search for the largest legal width in [lo, width] when clampOverlap is enabled.
+        float lo = MathF.Max(1e-5f, MathF.Min(width * 0.005f, 1e-4f));
+        var bestPlan = BevelCore(pos, faces, edgeList, lo, segments, profile);
+        if (bestPlan.Why != null) return plan;
+
+        float bestW = lo;
+        float hi = width;
+        for (int iter = 0; iter < 12; iter++)
+        {
+            float mid = 0.5f * (lo + hi);
+            var candidate = BevelCore(pos, faces, edgeList, mid, segments, profile);
+            if (candidate.Why == null)
+            {
+                bestPlan = candidate;
+                bestW = mid;
+                lo = mid;
+            }
+            else hi = mid;
+        }
+        appliedWidth = bestW;
+        clamped = true;
+        return bestPlan;
+    }
+
+    static Rebuild BevelCore(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges,
+        float width, int segments, float profile)
     {
         if (!float.IsFinite(width) || width <= 0) return Rebuild.Fail("width must be positive");
         if (segments < 1 || segments > 16) return Rebuild.Fail("use 1 to 16 segments");
@@ -544,9 +583,16 @@ public static class MeshPlans
             if ((faces[sides[0]][(a+1)%faces[sides[0]].Length] == edge.Item2) == (faces[sides[1]][(b+1)%faces[sides[1]].Length] == edge.Item2))
                 return Rebuild.Fail("faces beside a selected edge have inconsistent winding");
         }
-        // At a right-angle corner bevel width and fillet radius coincide. Reuse the
+        // Auto-skip coplanar diagonals when mixed with non-coplanar corner edges (e.g. box-selecting Boolean-triangulated plates).
+        var coplanar = sel.Where(e => Vector3.Dot(normals[edgeFaces[e][0]], normals[edgeFaces[e][1]]) > 0.99999f).ToList();
+        if (coplanar.Count > 0 && coplanar.Count < sel.Count)
+            sel.ExceptWith(coplanar);
+
+        float prof = float.IsFinite(profile) ? Math.Clamp(profile, 0f, 1f) : 0.5f;
+        bool exactCircle = prof >= 0.495f && prof <= 0.505f;
+        // At a right-angle corner with circular profile, bevel width and fillet radius coincide. Reuse the
         // exact cylinder/sphere junctions instead of bending strip ends toward the old corner.
-        if (segments > 1 && sel.All(edge => Math.Abs(Vector3.Dot(normals[edgeFaces[edge][0]],normals[edgeFaces[edge][1]])) < 1e-5f))
+        if (segments > 1 && exactCircle && sel.All(edge => Math.Abs(Vector3.Dot(normals[edgeFaces[edge][0]],normals[edgeFaces[edge][1]])) < 1e-5f))
             return EdgeFillet.Round(pos,faces,sel,width,segments);
         var pointFaces = new Dictionary<int, List<int>>();
         for (int f = 0; f < faces.Count; f++)
@@ -654,13 +700,39 @@ public static class MeshPlans
             {
                 var p = Position(key.Item1); var q = Position(key.Item2); var control = pos[u];
                 var d1 = p - control; var d2 = q - control;
-                // Rational quadratic fillet: tangent to both sides, circular for equal offsets.
-                float weight = MathF.Sqrt(Math.Clamp((1 - Vector3.Dot(Vector3.Normalize(d1), Vector3.Normalize(d2))) / 2, 0.0001f, 1));
+                float dot = Math.Clamp(Vector3.Dot(Vector3.Normalize(d1), Vector3.Normalize(d2)), -1f, 1f);
+                // Rational quadratic fillet: exact circle at profile=0.5, superellipse bulge (>0.5),
+                // flattened chord (0.25..0.5), or concave cove/flute (<0.25).
+                float wCircle = MathF.Sqrt(Math.Clamp((1 - dot) / 2, 0.0001f, 1));
+                Vector3 apex;
+                float weight;
+                if (exactCircle)
+                {
+                    apex = control;
+                    weight = wCircle;
+                }
+                else if (prof > 0.505f)
+                {
+                    float tp = (prof - 0.5f) / 0.5f;
+                    apex = control;
+                    weight = wCircle + tp * tp * (4.0f - wCircle);
+                }
+                else if (prof >= 0.25f)
+                {
+                    apex = control;
+                    weight = MathF.Max(0.01f, wCircle * ((prof - 0.25f) / 0.25f));
+                }
+                else
+                {
+                    var mid = (p + q) * 0.5f;
+                    apex = mid + (mid - control) * ((0.25f - prof) / 0.25f);
+                    weight = wCircle;
+                }
                 path = new int[segments + 1]; path[0] = key.Item1; path[^1] = key.Item2;
                 for (int s = 1; s < segments; s++)
                 {
                     float t = s / (float)segments, a = (1-t)*(1-t), b = 2*weight*t*(1-t), c = t*t;
-                    path[s] = Add((a*p + b*control + c*q) / (a+b+c), u);
+                    path[s] = Add((a*p + b*apex + c*q) / (a+b+c), u);
                 }
                 curves[key] = path;
             }
@@ -683,17 +755,15 @@ public static class MeshPlans
                     shapes.Add((new[] { bp[s], ap[s], ap[s+1], bp[s+1] }, s * 2 < segments ? f1 : f2));
                 foreach (var (u, path, reverse) in new[] { (a, ap, true), (b, bp, false) })
                 {
-                    for (int s = 0; s < segments; s++)
+                    if (endsAt.Contains(u))
                     {
-                        int p = reverse ? path[s+1] : path[s], q = reverse ? path[s] : path[s+1];
-                        if (endsAt.Contains(u))
+                        AddPairedEndFan(pos, faces, u, pointFaces[u], path, reverse, Position, shapes);
+                    }
+                    else
+                    {
+                        for (int s = 0; s < segments; s++)
                         {
-                            var n = Vector3.Cross(Position(q)-Position(p), pos[u]-Position(p));
-                            int source = pointFaces[u].OrderByDescending(f => Vector3.Dot(n, Vector3.Normalize(Newell(pos, faces[f])))).First();
-                            shapes.Add((new[] { p, q, u }, source));
-                        }
-                        else
-                        {
+                            int p = reverse ? path[s+1] : path[s], q = reverse ? path[s] : path[s+1];
                             if (!capSides.TryGetValue(u, out var sides)) capSides[u] = sides = new();
                             sides.Add((p,q));
                         }
@@ -746,6 +816,8 @@ public static class MeshPlans
             if (loop.Count == sidesAtU.Count)
             {
                 if (segments == 1) shapes.Add((loop.ToArray(), pointFaces[u][0]));
+                else if (TryBuildCurvedCornerGrid(pos, faces, normals, u, pointFaces[u], sel, loop, segments, Position, Add, corner, shapes))
+                    continue;
                 else
                 {
                     // A curved multi-edge junction is not planar. A centre fan avoids the sliver
@@ -776,6 +848,156 @@ public static class MeshPlans
         var result = new Rebuild(remove, add, points, null);
         string? problem = Check(pos,faces,result);
         return problem == null ? result : Rebuild.Fail("the rounding cannot fit these faces: " + problem);
+    }
+
+    /// Pairs consecutive arc segments `[p0, p1, p2, u]` into convex non-crossing quads at an `endsAt` corner,
+    /// falling back to triangles when non-convex or when `steps` is odd.
+    internal static void AddPairedEndFan(
+        IReadOnlyList<Vector3> pos,
+        IReadOnlyList<int[]> faces,
+        int u,
+        IReadOnlyList<int> aroundU,
+        int[] path,
+        bool reverse,
+        Func<int, Vector3> position,
+        List<(int[] Corners, int Source)> shapes)
+    {
+        int steps = path.Length - 1;
+        int PickSource(Vector3 n) => aroundU.OrderByDescending(f =>
+            Vector3.Dot(n, Newell(pos, faces[f]) is var fn && fn.LengthSquared() > 1e-20f ? Vector3.Normalize(fn) : Vector3.Zero)).First();
+
+        int s = 0;
+        while (s < steps)
+        {
+            if (s + 1 < steps)
+            {
+                int p0 = reverse ? path[steps - s] : path[s];
+                int p1 = reverse ? path[steps - s - 1] : path[s + 1];
+                int p2 = reverse ? path[steps - s - 2] : path[s + 2];
+                var v0 = position(p0); var v1 = position(p1); var v2 = position(p2); var vu = pos[u];
+                var n1 = Vector3.Cross(v1 - v0, vu - v0);
+                var n2 = Vector3.Cross(v2 - v1, vu - v1);
+                float l1 = n1.Length(), l2 = n2.Length();
+                var nQuad = n1 + n2;
+                if (l1 > 1e-10f && l2 > 1e-10f && Vector3.Dot(n1, n2) > 0.05f * l1 * l2
+                    && !SidesCross(v0, v1, v2, vu, nQuad)
+                    && Vector3.Dot(Vector3.Cross(v1 - v0, v2 - v0), nQuad) > 0f
+                    && Vector3.Dot(Vector3.Cross(v2 - v1, vu - v1), nQuad) > 0f)
+                {
+                    shapes.Add((new[] { p0, p1, p2, u }, PickSource(nQuad)));
+                    s += 2;
+                    continue;
+                }
+            }
+            int pa = reverse ? path[steps - s] : path[s];
+            int pb = reverse ? path[steps - s - 1] : path[s + 1];
+            var nt = Vector3.Cross(position(pb) - position(pa), pos[u] - position(pa));
+            shapes.Add((new[] { pa, pb, u }, PickSource(nt)));
+            s++;
+        }
+    }
+
+    /// Builds a symmetric dent-free `steps x steps` triangular Coons-patch grid for a 3-way curved corner
+    /// (`around.Count == 3`, `boundary.Count == 3 * steps`, `steps >= 2`), lifting interior points smoothly
+    /// along the 3 boundary arcs while clamping convex corners strictly inside the 3 original face half-spaces.
+    internal static bool TryBuildCurvedCornerGrid(
+        IReadOnlyList<Vector3> pos,
+        IReadOnlyList<int[]> faces,
+        IReadOnlyList<Vector3> normals,
+        int u,
+        IReadOnlyList<int> around,
+        ISet<(int, int)> sel,
+        IReadOnlyList<int> boundary,
+        int steps,
+        Func<int, Vector3> position,
+        Func<Vector3, int, int> addPoint,
+        IReadOnlyDictionary<(int Face, int Point), int[]> corner,
+        List<(int[] Corners, int Source)> shapes)
+    {
+        if (steps < 2 || around.Count != 3 || boundary.Count != 3 * steps) return false;
+        if (sel.Count(e => e.Item1 == u || e.Item2 == u) != 3) return false;
+
+        var tangentPoints = around.Select(f => corner.TryGetValue((f, u), out var c) && c.Length == 1 ? c[0] : -1).ToArray();
+        if (tangentPoints.Any(v => v < 0) || tangentPoints.Distinct().Count() != 3) return false;
+        int start = -1;
+        for (int i = 0; i < boundary.Count; i++)
+            if (boundary[i] == tangentPoints[0]) { start = i; break; }
+        if (start < 0) return false;
+
+        var loop = new int[boundary.Count];
+        for (int i = 0; i < boundary.Count; i++)
+            loop[i] = boundary[(start + i) % boundary.Count];
+        if (!tangentPoints.Contains(loop[steps]) || !tangentPoints.Contains(loop[2 * steps])) return false;
+
+        var p0 = position(loop[0]);
+        var p1 = position(loop[steps]);
+        var p2 = position(loop[2 * steps]);
+
+        // Determine if the original 3-face corner is convex (all 3 incident edges lie behind all 3 face planes).
+        var neighbours = around.SelectMany(f => Beside(faces[f], u)).Distinct().ToArray();
+        bool convexCorner = neighbours.Length == 3
+            && around.All(f => neighbours.All(v => Vector3.Dot(normals[f], pos[v] - pos[u]) <= 1e-4f));
+
+        Vector3 SampleArc(int arcStart, float t)
+        {
+            float f = Math.Clamp(t, 0f, 1f) * steps;
+            int k0 = Math.Clamp((int)MathF.Floor(f), 0, steps);
+            int k1 = Math.Min(steps, k0 + 1);
+            float frac = f - k0;
+            int v0 = loop[(arcStart + k0) % loop.Length];
+            int v1 = loop[(arcStart + k1) % loop.Length];
+            return Vector3.Lerp(position(v0), position(v1), frac);
+        }
+
+        var grid = new int[steps + 1, steps + 1];
+        for (int i = 0; i <= steps; i++)
+            for (int j = 0; j <= steps - i; j++)
+            {
+                if (j == 0) grid[i, j] = loop[i];
+                else if (i + j == steps) grid[i, j] = loop[steps + j];
+                else if (i == 0) grid[i, j] = loop[3 * steps - j];
+                else
+                {
+                    float b = i / (float)steps, c = j / (float)steps, a = 1f - b - c;
+                    var pLin = a * p0 + b * p1 + c * p2;
+                    var d01 = SampleArc(0, b / (a + b)) - (a * p0 + b * p1) / (a + b);
+                    var d12 = SampleArc(steps, c / (b + c)) - (b * p1 + c * p2) / (b + c);
+                    var d20 = SampleArc(2 * steps, a / (c + a)) - (c * p2 + a * p0) / (c + a);
+                    // Symmetric triangular Coons patch (w = 1 on all 3 boundaries, 8/9 at center -> matches exact sphere within 0.14%).
+                    float w = 1f - 3f * a * b * c;
+                    var pt = pLin + w * ((a + b) * d01 + (b + c) * d12 + (c + a) * d20);
+
+                    // For convex corners, keep every interior grid point strictly inside the 3 original half-spaces (volume <= original).
+                    if (convexCorner)
+                    {
+                        for (int pass = 0; pass < 3; pass++)
+                        {
+                            for (int fi = 0; fi < 3; fi++)
+                            {
+                                var fn = normals[around[fi]];
+                                float over = Vector3.Dot(fn, pt - pos[u]);
+                                if (over > 0f) pt -= fn * (over + 1e-6f);
+                            }
+                        }
+                    }
+                    grid[i, j] = addPoint(pt, u);
+                }
+            }
+
+        void Triangle(int a, int b, int c)
+        {
+            var n = Vector3.Cross(position(b) - position(a), position(c) - position(a));
+            int source = around.OrderByDescending(f => Vector3.Dot(n, normals[f])).First();
+            shapes.Add((new[] { a, b, c }, source));
+        }
+
+        for (int i = 0; i < steps; i++)
+            for (int j = 0; j < steps - i; j++)
+            {
+                Triangle(grid[i, j], grid[i + 1, j], grid[i, j + 1]);
+                if (i + j < steps - 1) Triangle(grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]);
+            }
+        return true;
     }
 
     /// The two corners next to `u` in a face.
@@ -874,220 +1096,8 @@ public static class MeshPlans
     /// plate's open edges (one face each) or loose edges, and both have as many points. With `twins` (Mirror on) the
     /// mirror image is bridged too, unless the bridge is its own mirror image.
     public static Rebuild Bridge(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces, IEnumerable<(int A, int B)> edges, int cuts, float smooth,
-                                 IReadOnlyDictionary<int, int>? twins = null)
-    {
-        var chains = Chains(edges.Select(e => Key(e.A, e.B)).Where(e => e.Item1 != e.Item2).Distinct().ToList(), out string? why);
-        if (why != null) return Rebuild.Fail(why);
-        bool mirrorPair = false;
-        if (chains.Count == 4 && twins != null)
-        {
-            // Both sides selected with Mirror on: bridge one side, and the mirror image does the other.
-            int MirrorOf(int c) => Enumerable.Range(0, 4).FirstOrDefault(d => d != c && chains[d].Points.All(v => twins.TryGetValue(v, out int t) && chains[c].Points.Contains(t)), -1);
-            int a = 0, a2 = MirrorOf(0), b = Enumerable.Range(1, 3).First(c => c != a2);
-            if (a2 < 0 || MirrorOf(b) < 0) return Rebuild.Fail("select two chains of edges (with Mirror on, one side is enough)");
-            int b2 = MirrorOf(b);
-            float Gap(int x, int y) => Vector3.Distance(Middle(pos, chains[x].Points), Middle(pos, chains[y].Points));
-            chains = new List<Chain> { chains[a], Gap(a, b) <= Gap(a, b2) ? chains[b] : chains[b2] };
-            mirrorPair = true;
-        }
-        if (chains.Count != 2)
-            return Rebuild.Fail(chains.Count < 2 ? "select two chains of edges with a gap between them" : $"select two chains of edges, not {chains.Count}");
-        Chain p = chains[0], q = chains[1];
-        if (p.Closed != q.Closed) return Rebuild.Fail("one chain is a closed loop and the other isn't");
-        int n = p.Points.Count;
-        if (q.Points.Count != n) return Rebuild.Fail($"the two chains need as many points each ({n} and {q.Points.Count})");
-        var pa = p.Points.ToArray();
-        var listedQ = q.Points.ToArray();
-        var edgeFaces = EdgeFaces(faces);
-        int FaceOn(int a, int b) => edgeFaces.TryGetValue(Key(a, b), out var l) ? (l.Count == 1 ? l[0] : -2) : -1;
-        int segments = p.Closed ? n : n - 1;
-        int[] FacesAlong(int[] chain) => Enumerable.Range(0, segments).Select(i => FaceOn(chain[i], chain[(i + 1) % n])).ToArray();
-        bool Runs(int f, int a, int b) { var c = faces[f]; int k = Array.IndexOf(c, a); return k >= 0 && c[(k + 1) % c.Length] == b; }
-        var faceP = FacesAlong(pa);
-        var faceQListed = FacesAlong(listedQ);
-        if (faceP.Contains(-2) || faceQListed.Contains(-2)) return Rebuild.Fail("bridge from a plate's open edges: one of these edges already has faces on both sides");
-
-        // Which way round to pair, however far apart or turned the chains are: the first, carried along the strip's middle
-        // line without turning about it, arrives the way round the second runs (no half twist; the nearest pairing twists
-        // once a loop is turned 90° or more). Faces that still disagree then mean a side is flipped. Where the shapes
-        // can't tell (loose edges, a loop round a hole, a strip doubling back), the faces' own turning picks.
-        Vector3 cp = Middle(pos, pa), cq = Middle(pos, listedQ);
-        float gap = Vector3.Distance(cp, cq);
-        Vector3 Out(int[] chain, int[] faceAt, Vector3 toOther)
-        {
-            var d = Enumerable.Range(0, n).Aggregate(Vector3.Zero, (sum, i) => sum + Onward(chain, faceAt, i));
-            return d.Length() > 0.3f * n ? Vector3.Normalize(d) : gap > 1e-6f ? toOther / gap : Vector3.Zero;
-        }
-        Vector3 tp = Out(pa, faceP, cq - cp) * gap, tq = -Out(listedQ, faceQListed, cp - cq) * gap;
-        Vector3 Spin(int[] c) => p.Closed ? Newell(pos, c) : pos[c[n - 1]] - pos[c[0]];
-        Vector3 sp = Spin(pa), sq = Spin(listedQ);
-        bool? Way(int[] chain, int[] faceAt) => Enumerable.Range(0, segments).Where(i => faceAt[i] >= 0).Select(i => (bool?)Runs(faceAt[i], chain[i], chain[(i + 1) % n])).FirstOrDefault();
-        var turn = Carry(s => Hermite(cp, tp, cq, tq, s), 8)?[8];
-        int way = 0;
-        if (turn is Quaternion t && Vector3.Dot(Vector3.Transform(sp, t), sq) is float g && Math.Abs(g) > 0.2f * sp.Length() * sq.Length())
-            way = g > 0 ? 1 : -1;
-        else if (Way(pa, faceP) is bool wp && Way(listedQ, faceQListed) is bool wq)
-            way = wp != wq ? 1 : -1; // the strip runs both chains' edges against their faces
-
-        // Pair the points: the second chain that way round (and, for loops, from each start), the closest match. With the
-        // turn known, each point of the first chain is carried over first (so a loop bent round doesn't twist a quarter).
-        Vector3 Lands(int v) => turn is Quaternion c ? cq + Vector3.Transform(pos[v] - cp, c) : pos[v];
-        var landed = pa.Select(Lands).ToArray();
-        var best = (Cost: double.MaxValue, Order: Array.Empty<int>());
-        foreach (int dir in new[] { 1, -1 }.Where(d => way == 0 || d == way))
-            for (int start = 0; start < (p.Closed ? n : 1); start++)
-            {
-                var order = Enumerable.Range(0, n).Select(i => p.Closed ? q.Points[((start + dir * i) % n + n) % n] : q.Points[dir > 0 ? i : n - 1 - i]).ToArray();
-                double cost = Enumerable.Range(0, n).Sum(i => (double)Vector3.Distance(landed[i], pos[order[i]]));
-                if (cost < best.Cost - 1e-9) best = (cost, order);
-            }
-        var qa = best.Order;
-        var faceQ = FacesAlong(qa);
-        // The strip turns the way the faces at the chains do (each edge run the other way by the strip): all must agree.
-        var votes = new List<bool>();
-        for (int i = 0; i < segments; i++)
-        {
-            int j = (i + 1) % n;
-            if (faceP[i] >= 0) votes.Add(Runs(faceP[i], pa[i], pa[j]));
-            if (faceQ[i] >= 0) votes.Add(Runs(faceQ[i], qa[j], qa[i]));
-        }
-        if (votes.Distinct().Count() > 1) return Rebuild.Fail("the faces at the two chains face opposite ways: flip one side (the game's Flip), then bridge");
-        bool forward = votes.Count == 0 || votes[0];
-        if (votes.Count == 0 && pos.Count > 0)
-        {
-            // Loose edges on both sides: the strip faces away from the part's middle, as its outside does.
-            var strip = Vector3.Zero;
-            for (int i = 0; i < segments; i++) strip += Newell(pos, new[] { pa[(i + 1) % n], pa[i], qa[i], qa[(i + 1) % n] }); // as the strip's faces run
-            var outward = Middle(pos, pa.Concat(qa)) - Middle(pos, Enumerable.Range(0, pos.Count));
-            forward = Vector3.Dot(strip, outward) >= 0;
-        }
-
-        // Which way each chain's face runs on past a point: across its edges there, away from the face.
-        Vector3 Onward(int[] chain, int[] faceAt, int i)
-        {
-            var d = Vector3.Zero;
-            foreach (int s in new[] { i - 1, i })
-            {
-                if (!p.Closed && (s < 0 || s >= segments)) continue; // an open chain's ends have one edge
-                int si = (s + segments) % segments, f = faceAt[si];
-                if (f < 0) continue;
-                Vector3 a = pos[chain[si]], b = pos[chain[(si + 1) % n]], nf = Newell(pos, faces[f]);
-                var across = Vector3.Cross(b - a, nf);
-                if (across.LengthSquared() < 1e-20f) continue;
-                across = Vector3.Normalize(across);
-                var centre = faces[f].Aggregate(Vector3.Zero, (sum, v) => sum + pos[v]) / faces[f].Length;
-                if (Vector3.Dot(across, centre - (a + b) / 2) > 0) across = -across;
-                d += across;
-            }
-            return d.LengthSquared() < 1e-12f ? Vector3.Zero : Vector3.Normalize(d);
-        }
-
-        // The rows: the first chain, `cuts` rows of new points, the second chain. Each point curves from its own point to its
-        // partner, leaving and arriving the way its faces run on. Each end curves round as far as it turns off the straight
-        // line between the chains (a circle's arc turns as much at both ends), so a hook into a chain facing partly away
-        // gets room at that end. Bent far round, the points' curves run out of step and fold the strip over; then they're
-        // laid in a frame that turns as the strip's middle line does, which holds the strip's width.
-        cuts = Math.Clamp(cuts, 0, 64);
-        float Turned(Vector3 way) => gap < 1e-6f || way.LengthSquared() < 1e-12f ? 0 : 2 * MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(way), (cq - cp) / gap), -1, 1));
-        float bendP = Math.Max(0, smooth) * Roundness(Turned(tp)), bendQ = Math.Max(0, smooth) * Roundness(Turned(tq));
-        Vector3 mp = tp * bendP, mq = tq * bendQ;
-        var rows = new int[cuts + 2][];
-        rows[0] = pa;
-        rows[cuts + 1] = qa;
-        for (int r = 1; r <= cuts; r++) rows[r] = new int[n];
-        List<NewPoint> Lay(Quaternion[] frames)
-        {
-            var made = new List<NewPoint>();
-            var back = Quaternion.Inverse(frames[cuts + 1]);
-            for (int i = 0; i < n; i++)
-            {
-                Vector3 a = pos[pa[i]], b = pos[qa[i]];
-                float length = Vector3.Distance(a, b);
-                Vector3 ta = Onward(pa, faceP, i) * length * bendP, tb = -Onward(qa, faceQ, i) * length * bendQ;
-                // Off the middle line, in the turning frame (with no turn, this adds up to the plain curve from a to b).
-                Vector3 oa = a - cp, ob = Vector3.Transform(b - cq, back), da = ta - mp, db = Vector3.Transform(tb - mq, back);
-                for (int r = 1; r <= cuts; r++)
-                {
-                    float s = r / (float)(cuts + 1);
-                    rows[r][i] = pos.Count + made.Count;
-                    made.Add(new NewPoint(Hermite(cp, mp, cq, mq, s) + Vector3.Transform(Hermite(oa, da, ob, db, s), frames[r]), new[] { (pa[i], 1 - s), (qa[i], s) }));
-                }
-            }
-            return made;
-        }
-        bool Folded(List<NewPoint> made)
-        {
-            Vector3 At(int v) => v < pos.Count ? pos[v] : made[v - pos.Count].P;
-            for (int i = 0; i < segments; i++)
-                for (int r = 0; r <= cuts; r++)
-                {
-                    Vector3 a = At(rows[r][i]), b = At(rows[r][(i + 1) % n]), c = At(rows[r + 1][(i + 1) % n]), d = At(rows[r + 1][i]);
-                    var facing = Vector3.Cross(b - a, c - a) + Vector3.Cross(c - a, d - a);
-                    if (facing.LengthSquared() < 1e-24f || SidesCross(a, b, c, d, facing)) return true;
-                }
-            return false;
-        }
-        var points = Lay(Enumerable.Repeat(Quaternion.Identity, cuts + 2).ToArray());
-        if (Folded(points))
-        {
-            var turning = Carry(s => Hermite(cp, mp, cq, mq, s), cuts + 1);
-            if (turning == null || Folded(points = Lay(turning))) // (rows hold the same numbers either way)
-                return Rebuild.Fail("the strip would bend too tightly here and fold over itself: change Smoothness or Cuts, or give the chains more room");
-        }
-
-        // Settings come from the face at the nearer chain (or the other one, or the nearest face for loose edges).
-        var all = pos.Concat(points.Select(x => x.P)).ToList();
-        int Nearest(Vector3 at) => Enumerable.Range(0, faces.Count).OrderBy(f => Vector3.Distance(faces[f].Aggregate(Vector3.Zero, (s, v) => s + pos[v]) / faces[f].Length, at)).FirstOrDefault(-1);
-        var add = new List<NewFace>();
-        for (int i = 0; i < segments; i++)
-        {
-            int j = (i + 1) % n;
-            for (int r = 0; r <= cuts; r++)
-            {
-                var corners = forward ? new[] { rows[r][j], rows[r][i], rows[r + 1][i], rows[r + 1][j] } : new[] { rows[r][i], rows[r][j], rows[r + 1][j], rows[r + 1][i] };
-                bool nearP = 2 * r < cuts + 1;
-                int source = (nearP ? faceP[i] : faceQ[i]) is int f1 and >= 0 ? f1 : (nearP ? faceQ[i] : faceP[i]) is int f2 and >= 0 ? f2
-                    : Nearest(corners.Aggregate(Vector3.Zero, (s, v) => s + all[v]) / corners.Length);
-                if (source < 0) return Rebuild.Fail("there's no face on this part to copy the new faces' settings from");
-                add.Add(new NewFace(corners, source) { Strip = true });
-            }
-        }
-
-        // Mirror on: the same bridge on the other side, point for point, turned the other way (a mirror image is).
-        if (twins != null)
-        {
-            var used = pa.Concat(qa).ToHashSet();
-            bool ownImage = used.All(v => twins.TryGetValue(v, out int t) && used.Contains(t));
-            if (!ownImage || mirrorPair)
-            {
-                if (used.Any(v => !twins.ContainsKey(v)))
-                    return mirrorPair ? Rebuild.Fail("Mirror: the other side's edges don't match this side's (Fix mirror first)")
-                        : new Rebuild(new(), add, points, null); // no matching edges on the other side: this side only
-                var byCorners = new Dictionary<string, int>();
-                for (int f = 0; f < faces.Count; f++) byCorners.TryAdd(string.Join(",", faces[f].OrderBy(v => v)), f);
-                var image = new Dictionary<int, int>();
-                int Image(int v)
-                {
-                    if (v < pos.Count) return twins[v];
-                    if (image.TryGetValue(v, out int w)) return w;
-                    var np = points[v - pos.Count];
-                    image[v] = w = pos.Count + points.Count;
-                    points.Add(new NewPoint(new Vector3(-np.P.X, np.P.Y, np.P.Z), np.Blend.Select(x => (twins[x.V], x.W)).ToArray()));
-                    return w;
-                }
-                var made = add.Select(a => string.Join(",", a.Corners.OrderBy(v => v))).ToHashSet();
-                foreach (var nf in add.ToList())
-                {
-                    var corners = nf.Corners.Select(Image).Reverse().ToArray();
-                    if (!made.Add(string.Join(",", corners.OrderBy(v => v)))) continue;
-                    var sourceImage = faces[nf.Source].Select(v => twins.TryGetValue(v, out int t) ? t : -1).ToArray();
-                    int source = !sourceImage.Contains(-1) && byCorners.TryGetValue(string.Join(",", sourceImage.OrderBy(v => v)), out int s) ? s : nf.Source;
-                    add.Add(nf with { Corners = corners, Source = source });
-                }
-            }
-        }
-        return new Rebuild(new(), add, points, null);
-    }
+                                 IReadOnlyDictionary<int, int>? twins = null) =>
+        BridgeLoft.BridgeEdgesLegacy(pos, faces, edges, cuts, smooth, twins);
 
     /// A run of selected edges: its points in order, and whether it closes on itself.
     public sealed record Chain(List<int> Points, bool Closed);
@@ -1127,14 +1137,14 @@ public static class MeshPlans
         return chains;
     }
 
-    static Vector3 Middle(IReadOnlyList<Vector3> pos, IEnumerable<int> points)
+    internal static Vector3 Middle(IReadOnlyList<Vector3> pos, IEnumerable<int> points)
     {
         var l = points.ToList();
         return l.Aggregate(Vector3.Zero, (s, v) => s + pos[v]) / Math.Max(1, l.Count);
     }
 
     /// The curve from `a` (leaving along `ta`) to `b` (arriving along `tb`) at `s` from 0 to 1 (cubic Hermite).
-    static Vector3 Hermite(Vector3 a, Vector3 ta, Vector3 b, Vector3 tb, float s)
+    internal static Vector3 Hermite(Vector3 a, Vector3 ta, Vector3 b, Vector3 tb, float s)
     {
         float s2 = s * s, s3 = s2 * s;
         return (2 * s3 - 3 * s2 + 1) * a + (s3 - 2 * s2 + s) * ta + (-2 * s3 + 3 * s2) * b + (s3 - s2) * tb;
@@ -1143,7 +1153,7 @@ public static class MeshPlans
     /// How a direction turns carried along the curve `at` (s from 0 to 1), only as the curve turns, never about it: the
     /// turn so far at each of `parts` + 1 even steps of s (the first none). Null where the curve doubles back on itself
     /// (a cusp), which leaves no telling; no turn for a curve of no length.
-    static Quaternion[]? Carry(Func<float, Vector3> at, int parts)
+    internal static Quaternion[]? Carry(Func<float, Vector3> at, int parts)
     {
         const int fine = 32; // samples per part
         var turns = new Quaternion[parts + 1];
@@ -1173,7 +1183,7 @@ public static class MeshPlans
 
     /// How much longer than the gap a bend's end directions must be to curve round evenly, like a circle's arc, when it
     /// turns `angle` radians in all: 1 running straight, 1.17 for a right angle, 2 for a U-turn (held at 4, ~240°).
-    static float Roundness(float angle) =>
+    internal static float Roundness(float angle) =>
         angle < 1e-3f ? 1 : Math.Min(4, 2 * MathF.Tan(Math.Min(angle, 4.2f) / 4) / MathF.Sin(Math.Min(angle, 4.2f) / 2));
 
     // ---------- Circle ----------
@@ -1181,7 +1191,7 @@ public static class MeshPlans
     /// Circle (LoopTools' Circle): the points spread evenly round a true circle on their best-fit plane, round their
     /// middle, as far out as they are on average (or `radius`, if above 0). They keep their order round the middle, and
     /// the circle is turned to move them least. Empty if there are fewer than three, or they lie along a line.
-    public static Dictionary<int, Vector3> Circle(IReadOnlyList<Vector3> pos, ICollection<int> points, float radius = 0, Vector3? normal = null)
+    public static Dictionary<int, Vector3> Circle(IReadOnlyList<Vector3> pos, ICollection<int> points, float radius = 0, Vector3? normal = null, float flatten = 1f, float twistDegrees = 0f)
     {
         var result = new Dictionary<int, Vector3>();
         var list = points.Distinct().ToList();
@@ -1214,11 +1224,14 @@ public static class MeshPlans
             sx += Math.Cos(off);
             sy += Math.Sin(off);
         }
-        double start = Math.Atan2(sy, sx);
+        double start = Math.Atan2(sy, sx) + twistDegrees * (Math.PI / 180.0);
+        float keepNormal = 1f - Math.Clamp(flatten, 0f, 1f);
         for (int k = 0; k < count; k++)
         {
+            int v = order[k];
             double a = start + 2 * Math.PI * k / count;
-            result[order[k]] = c + r * ((float)Math.Cos(a) * u + (float)Math.Sin(a) * w);
+            float dn = keepNormal > 0f ? Vector3.Dot(pos[v] - c, n) * keepNormal : 0f;
+            result[v] = c + r * ((float)Math.Cos(a) * u + (float)Math.Sin(a) * w) + n * dn;
         }
         return result;
     }
@@ -1309,7 +1322,7 @@ public static class MeshPlans
 
     // ---------- helpers ----------
 
-    static Dictionary<(int, int), List<int>> EdgeFaces(IReadOnlyList<int[]> faces)
+    internal static Dictionary<(int, int), List<int>> EdgeFaces(IReadOnlyList<int[]> faces)
     {
         var map = new Dictionary<(int, int), List<int>>();
         for (int f = 0; f < faces.Count; f++)
@@ -1329,7 +1342,7 @@ public static class MeshPlans
         return -1;
     }
 
-    static Vector3 Newell(IReadOnlyList<Vector3> pos, IReadOnlyList<int> loop)
+    internal static Vector3 Newell(IReadOnlyList<Vector3> pos, IReadOnlyList<int> loop)
     {
         var n = Vector3.Zero;
         if (loop.Count < 3) return n;
@@ -1340,5 +1353,5 @@ public static class MeshPlans
 
     static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
 
-    static (int, int) Key(int a, int b) => a < b ? (a, b) : (b, a);
+    internal static (int, int) Key(int a, int b) => a < b ? (a, b) : (b, a);
 }

@@ -63,6 +63,24 @@ public static class ObjTransfer
     [HarmonyPrefix, HarmonyPatch(typeof(VehicleEditor), nameof(VehicleEditor.UpdatePointerOperators))]
     static bool BlockPointer() => !BlocksInput;
 
+    internal static string ModelsFolder =>
+        directory.Length > 0 ? directory : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "Sprocket", "Models");
+
+    internal static void OpenModelsFolder()
+    {
+        try
+        {
+            string dir = ModelsFolder;
+            Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"Open Models folder failed: {ex.Message}");
+            DesignEditor.Instance?.Say("Could not open Models folder: " + ex.Message, 5);
+        }
+    }
+
     internal static void Inspector(Panel layout) => Ui.Inspector("OBJ transfer", layout, () =>
     {
         var ui = Ui.Drawer(layout);
@@ -71,6 +89,8 @@ public static class ObjTransfer
         ui.InfoField($"Export your player-built plate structures or import an OBJ model. {Keybinds.Shown("obj")} opens the menu.", 2);
         var tip = new Tip("OBJ export and import", "Export player-built plate structures (hull, turrets, add-on structures) or import an editable plate structure into your chosen faction's library. Base-game prebuilt models and textures are excluded.");
         ui.Button($"OBJ export / import ({Keybinds.Shown("obj")})", Ui.Callback(() => queued = Open), tip);
+        var folderTip = new Tip("Open Models folder", "Opens Documents\\My Games\\Sprocket\\Models in Explorer.");
+        ui.Button("Open Models folder", Ui.Callback(OpenModelsFolder), folderTip);
     });
 
     internal static void Update()
@@ -239,6 +259,7 @@ public static class ObjTransfer
         Click(panel.transform, $"Close ({Keybinds.Shown("obj")} / Esc)", 882, 12, 176, 34, Close);
         Click(panel.transform, "Export tank", 22, 60, 170, 34, () => { importTab = false; rebuild = true; });
         Click(panel.transform, "Import model", 202, 60, 170, 34, () => { importTab = true; rebuild = true; });
+        Click(panel.transform, "Open Models folder", 862, 60, 196, 34, OpenModelsFolder);
         if (importTab) BuildImport(); else BuildExport();
         messageLabel = Label(panel.transform, message, 22, 674, 1036, 45, 15);
     }

@@ -409,6 +409,127 @@ static class FilletTests
         var vertical = Enumerable.Range(0, 5).Select(i => (i, i + 5)).ToArray(); // (1, 6) lies flat between two side faces
         Valid(flatP, flatF, EdgeFillet.Round(flatP, flatF, vertical, 0.1f, 4), true);
         Check(EdgeFillet.Round(flatP, flatF, new[] { (1, 6) }, 0.1f, 4).Why == "select a corner between two distinct face planes", "only flat edges selected: nothing to round");
+
+        // --- Edge Rounding 2.0 checks ---
+        // (a) Warped-quad Fillet (1.5 mm grid-snap warp) succeeds cleanly and BevelEdges.Smoothing marks the warped-plate tangent border Smooth.
+        {
+            var mildWarp = cube.ToList();
+            mildWarp[7] += new Vector3(0f, 0.0015f, 0f); // 1.5 mm grid-snap warp on top face
+            var warpEdge = new[] { (2, 3) };
+            var warpPlan = EdgeFillet.Round(mildWarp, faces, warpEdge, 0.08f, 4);
+            Check(warpPlan.Why == null, $"1.5 mm warped quad fillet must succeed, got: {warpPlan.Why}");
+            Valid(mildWarp, faces, warpPlan, true);
+            var smoothRes = BevelEdges.Smoothing(mildWarp, faces, warpPlan, warpEdge.ToHashSet(), 15f);
+            // At least one tangent border between curved strip and surviving warped plate must be Smooth.
+            Check(smoothRes.SmoothEdges.Count >= 4, $"warped quad fillet must smooth strip + warped-plate tangent border, got {smoothRes.SmoothEdges.Count} smooth edges");
+        }
+
+        // (b) Sloped 60 deg 3-edge corner (MeshPlans.Bevel & EdgeFillet.Round, 4 segs): zero sunken flat center dent AND volume <= originalVolume.
+        {
+            // Wedge/box with 60° sloped front face (non-right-angle 3-edge corner at top-front).
+            var sloped = cube.Select(v => new Vector3(v.X, v.Y, v.Z + (v.Y > 0.5f ? -0.45f : 0f))).ToList();
+            float origVol = VolumeOf(sloped, faces);
+            var threeEdges = new[] { (2, 3), (3, 7), (2, 6), (6, 7), (3, 1), (7, 5) }.Where(e => faces.Any(f => f.Contains(e.Item1) && f.Contains(e.Item2))).ToArray();
+            var cornerEdges = new[] { (2, 3), (3, 7), (1, 3) };
+            foreach (var (label, plan) in new[]
+            {
+                ("Bevel sloped 3-edge", MeshPlans.Bevel(sloped, faces, cornerEdges, 0.08f, 4)),
+                ("Fillet sloped 3-edge", EdgeFillet.Round(sloped, faces, cornerEdges, 0.08f, 4)),
+            })
+            {
+                Check(plan.Why == null, $"{label} failed: {plan.Why}");
+                Valid(sloped, faces, plan, true);
+                var at = sloped.Concat(plan.Points.Select(p => p.P)).ToList();
+                var removed = plan.Remove.ToHashSet();
+                var afterFaces = faces.Where((_, i) => !removed.Contains(i)).Concat(plan.Add.Select(a => a.Corners)).ToList();
+                float newVol = VolumeOf(at, afterFaces);
+                Check(newVol <= origVol + 1e-5f, $"{label}: volume {newVol:0.00000} must not exceed original {origVol:0.00000}");
+                // Corner 3 interior grid points must bulge outward toward sloped[3] above the flat chord triangle of the 3 tangent corners!
+                var uVerts = plan.Points.Where(p => p.Blend.Length == 1 && p.Blend[0].V == 3).Select(p => p.P).ToList();
+                Check(uVerts.Count > 12, $"{label}: 3-way corner must emit curved grid interior points (got {uVerts.Count})");
+                // Distance from sloped[3] to closest interior corner point must be strictly smaller than to the flat chord centroid.
+                var farthest = uVerts.OrderByDescending(p => Vector3.Distance(p, sloped[3])).Take(3).ToList();
+                var chordCentroid = (farthest[0] + farthest[1] + farthest[2]) / 3f;
+                float minDistToApex = uVerts.Min(p => Vector3.Distance(p, sloped[3]));
+                float chordDistToApex = Vector3.Distance(chordCentroid, sloped[3]);
+                Check(minDistToApex < chordDistToApex - 0.003f,
+                    $"{label}: corner grid must bulge outward without sunken flat dent (minDist={minDistToApex:0.0000} vs chord={chordDistToApex:0.0000})");
+            }
+        }
+
+        // (c) clampOverlap: true requesting 1.2 m on a 0.1 m triangulated box with a coplanar 0 deg diagonal skips the diagonal and clamps cleanly.
+        {
+            var small = cube.Select(v => v * 0.1f).ToList();
+            // Split top face into 2 coplanar triangles by adding diagonal (2, 7) on face {2, 3, 7, 6} (or whichever face has 4 corners).
+            var triFaces = new List<int[]>();
+            int diagA = -1, diagB = -1;
+            for (int fi = 0; fi < faces.Count; fi++)
+            {
+                var f = faces[fi];
+                if (fi == 0 && f.Length == 4)
+                {
+                    triFaces.Add(new[] { f[0], f[1], f[2] });
+                    triFaces.Add(new[] { f[0], f[2], f[3] });
+                    diagA = f[0]; diagB = f[2];
+                }
+                else triFaces.Add(f);
+            }
+            // Select both the coplanar diagonal AND a real 90° box edge, with oversized 1.2 m width!
+            var mixedEdges = new[] { (diagA, diagB), (2, 3) };
+            var clampedPlan = MeshPlans.BevelWithInfo(small, triFaces, mixedEdges, 1.2f, 4, 0.5f, clampOverlap: true, out float appliedW, out bool clamped);
+            Check(clampedPlan.Why == null, $"clampOverlap + coplanar diagonal skip must succeed, got: {clampedPlan.Why}");
+            Check(clamped && appliedW > 0.001f && appliedW < 0.05f, $"expected clamped width in (0.001..0.05), got clamped={clamped}, appliedW={appliedW:0.0000}");
+            Valid(small, triFaces, clampedPlan, true);
+            // Also verify EdgeFillet.RoundWithInfo clampOverlap works on the same oversized request.
+            var clampedFillet = EdgeFillet.RoundWithInfo(small, triFaces, mixedEdges, 1.2f, 4, 0f, clampOverlap: true, out float appliedR, out bool fClamped);
+            Check(clampedFillet.Why == null && fClamped && appliedR > 0.001f && appliedR < 0.05f,
+                $"EdgeFillet.RoundWithInfo clampOverlap expected success, got Why={clampedFillet.Why}, clamped={fClamped}, r={appliedR:0.0000}");
+            Valid(small, triFaces, clampedFillet, true);
+        }
+
+        // (d) Profile (0.10f concave cove with hardOuterSeams: true, 0.50f circular, 0.85f cast superellipse bulge)
+        {
+            var e = new[] { (2, 3) };
+            var cove = MeshPlans.Bevel(cube, faces, e, 0.15f, 4, profile: 0.10f);
+            var round = MeshPlans.Bevel(cube, faces, e, 0.15f, 4, profile: 0.50f);
+            var bulge = MeshPlans.Bevel(cube, faces, e, 0.15f, 4, profile: 0.85f);
+            Check(cove.Why == null && round.Why == null && bulge.Why == null,
+                $"all 3 profiles must succeed: cove={cove.Why}, round={round.Why}, bulge={bulge.Why}");
+            Valid(cube, faces, cove, true);
+            Valid(cube, faces, round, true);
+            Valid(cube, faces, bulge, true);
+
+            // Compare midpoint distance to original edge apex (cube[2]..cube[3]): bulge closest to apex, round middle, cove farthest inward!
+            float MidDistToEdge(MeshPlans.Rebuild plan)
+            {
+                var midPts = plan.Points.Where(p => p.Blend.Length == 1 && p.Blend[0].V == 2).Select(p => p.P).ToList();
+                // Average distance of interior arc points to cube[2]
+                return midPts.Average(p => Vector3.Distance(p, cube[2]));
+            }
+            float dBulge = MidDistToEdge(bulge);
+            float dRound = MidDistToEdge(round);
+            float dCove = MidDistToEdge(cove);
+            Check(dBulge < dRound && dRound < dCove,
+                $"expected bulge ({dBulge:0.0000}) < round ({dRound:0.0000}) < cove ({dCove:0.0000}) distance from apex");
+
+            // Concave cove with hardOuterSeams: true must mark outer strip-to-plate borders Hard, NOT Smooth!
+            var coveSmooth = BevelEdges.Smoothing(cube, faces, cove, e.ToHashSet(), 15f, hardOuterSeams: true);
+            var roundSmooth = BevelEdges.Smoothing(cube, faces, round, e.ToHashSet(), 15f, hardOuterSeams: false);
+            Check(coveSmooth.SmoothEdges.Count < roundSmooth.SmoothEdges.Count,
+                $"cove hardOuterSeams must keep outer borders Hard (cove smooth={coveSmooth.SmoothEdges.Count} < round smooth={roundSmooth.SmoothEdges.Count})");
+            Check(coveSmooth.HardEdges.Count > roundSmooth.HardEdges.Count,
+                $"cove hardOuterSeams must add outer borders to HardEdges (cove hard={coveSmooth.HardEdges.Count} > round hard={roundSmooth.HardEdges.Count})");
+        }
+
         Console.WriteLine($"FILLET_TESTS_OK: {checks} checks");
+    }
+
+    static float VolumeOf(IReadOnlyList<Vector3> pos, IReadOnlyList<int[]> faces)
+    {
+        double vol = 0;
+        foreach (var f in faces)
+            for (int k = 1; k + 1 < f.Length; k++)
+                vol += Vector3.Dot(pos[f[0]], Vector3.Cross(pos[f[k]], pos[f[k + 1]])) / 6.0;
+        return (float)Math.Abs(vol);
     }
 }

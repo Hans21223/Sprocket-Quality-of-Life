@@ -48,9 +48,13 @@ internal static class IsolateView
     static float appliedOpacity = -1f;
     static float lastModeOpacity = -1f;
     static float nextSubtreeScan;
+    static int lastRescanGen = -1;
+    static int lastRescanUndo = -1;
     static IntPtr target;
     static int session;
     internal static bool Active => state.HasHidden;
+    internal static int HiddenCount => state.Hidden.Count;
+    internal static HashSet<int> HiddenVuids() => new(state.Hidden);
 
     static float CurrentOpacity() => PartVisibilityState.ClampOpacity(Plugin.HiddenPartOpacity?.Value ?? 0f);
 
@@ -164,9 +168,14 @@ internal static class IsolateView
         float opacity = CurrentOpacity();
         if (MathF.Abs(opacity - lastModeOpacity) > 1e-3f) RefreshOpacity();
         if (editor.IsBusy || PhotoShot.Capturing || DrawingSheet.Capturing) return;
-        bool rescan = Time.unscaledTime >= nextSubtreeScan;
-        if (rescan) nextSubtreeScan = Time.unscaledTime + 0.5f;
-        EnforceNow(rescanSubtrees: rescan);
+        if (Time.unscaledTime >= nextSubtreeScan)
+        {
+            nextSubtreeScan = Time.unscaledTime + 0.5f;
+            int gen = VehicleSceneCache.Generation;
+            int undo = editor.VehicleUndoCount;
+            if (gen != lastRescanGen || undo != lastRescanUndo)
+                EnforceNow(rescanSubtrees: true);
+        }
     }
 
     /// Runs every frame in LateUpdate (after all game Update/selection/overlay logic and before Unity renders).
@@ -199,6 +208,8 @@ internal static class IsolateView
             try { if (d != null && d.enabled) d.enabled = false; } catch { }
 
         if (!rescanSubtrees) return;
+        lastRescanGen = VehicleSceneCache.Generation;
+        lastRescanUndo = DesignEditor.Instance?.VehicleUndoCount ?? -1;
 
         for (int i = 0; i < hiddenParts.Count; i++)
         {
@@ -404,6 +415,7 @@ internal static class IsolateView
         renderers.Clear(); colliders.Clear(); projectors.Clear();
         hiddenPartPtrs.Clear(); hiddenParts.Clear();
         target = IntPtr.Zero; lastModeOpacity = -1f;
+        lastRescanGen = -1; lastRescanUndo = -1;
     }
 
     /// Everything hidden back on (parts the game has since rebuilt are new objects, shown already).

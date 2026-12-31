@@ -26,7 +26,7 @@ internal static class NativeUi
         canvasObject.AddComponent<GraphicRaycaster>();
         var shade = Node("Modal input shield", canvasObject.transform, 0, 0, 0, 0);
         shade.anchorMin = Vector2.zero; shade.anchorMax = Vector2.one; shade.sizeDelta = Vector2.zero;
-        shade.gameObject.AddComponent<Image>().color = new Color(0.015f, 0.02f, 0.03f, 0.86f);
+        shade.gameObject.AddComponent<Image>().color = new Color(0.055f, 0.060f, 0.057f, 0.88f);
         return canvasObject;
     }
 
@@ -43,7 +43,7 @@ internal static class NativeUi
     {
         var rect = Node("Label", parent, x, y, width, height);
         var label = rect.gameObject.AddComponent<TextMeshProUGUI>(); label.font = font; label.fontSize = size;
-        label.color = new Color(0.93f, 0.93f, 0.92f); label.raycastTarget = false;
+        label.color = new Color(0.95f, 0.95f, 0.93f); label.raycastTarget = false;
         label.enableWordWrapping = true; label.overflowMode = TextOverflowModes.Ellipsis;
         label.richText = false;
         label.text = text; label.alignment = TextAlignmentOptions.TopLeft;
@@ -54,7 +54,7 @@ internal static class NativeUi
     internal static Button Click(TMP_FontAsset? font, List<UnityAction> keep, Transform parent, string label, float x, float y, float width, float height, Action action, bool leftAligned = false)
     {
         var rect = Node(label.Length == 0 ? "Button" : label, parent, x, y, width, height);
-        var image = rect.gameObject.AddComponent<Image>(); image.color = new Color(0.2f, 0.22f, 0.24f);
+        var image = rect.gameObject.AddComponent<Image>(); image.color = new Color(0.14f, 0.145f, 0.138f);
         var button = rect.gameObject.AddComponent<Button>(); button.targetGraphic = image;
         var text = Label(font, rect, label, 8, 2, width - 16, height - 4, 16);
         text.alignment = leftAligned ? TextAlignmentOptions.MidlineLeft : TextAlignmentOptions.Center;

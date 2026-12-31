@@ -226,7 +226,7 @@ public static partial class MeshTools
 
     /// Takes out the plan's faces and puts in its new ones, with the game's own mesh calls. Old corners keep their face's
     /// thickness and thickening; new points blend from the corners they come from. Edges and points nothing uses go.
-    internal static (bool, string) Apply(EditMesh mesh, View view, MeshPlans.Rebuild plan, string did, bool gaps = true, bool preserveBevelEdges = false, ISet<(int,int)>? roundedEdges = null, Action<List<(Face Face,int Source)>>? afterApply = null, float rivetReach = 0.05f)
+    internal static (bool, string) Apply(EditMesh mesh, View view, MeshPlans.Rebuild plan, string did, bool gaps = true, bool preserveBevelEdges = false, ISet<(int,int)>? roundedEdges = null, Action<List<(Face Face,int Source)>>? afterApply = null, float rivetReach = 0.05f, bool hardOuterSeams = false)
     {
         if (plan.Why != null) return (false, plan.Why);
         if (MeshPlans.Check(view.Pos, view.Corners, plan, gaps) is string broken) return (false, "not done: " + broken);
@@ -234,7 +234,7 @@ public static partial class MeshTools
                 view.Corners, view.Loose, plan) is string oversized)
             return (false, "not done: " + oversized);
         var edgeSources = preserveBevelEdges ? BevelEdges.Sources(view.Pos, view.Corners, plan, roundedEdges) : null;
-        var smoothing = roundedEdges == null ? null : BevelEdges.Smoothing(view.Pos, view.Corners, plan, roundedEdges, mesh.smoothAngleThreshold);
+        var smoothing = roundedEdges == null ? null : BevelEdges.Smoothing(view.Pos, view.Corners, plan, roundedEdges, mesh.smoothAngleThreshold, hardOuterSeams);
         // Keep the authored state before creating any topology. The prototype's temporary
         // tessellation/check flags must not spread into the new chamfer or its neighbouring sides.
         const ElementFlags edgeSettings = ElementFlags.Selected | ElementFlags.Sharp | ElementFlags.AlternatePlateConnection;
@@ -268,6 +268,8 @@ public static partial class MeshTools
             verts.Add(v);
         }
         var removed = plan.Remove.ToHashSet();
+        var removedFacePtrToIndex = new Dictionary<IntPtr, int>(removed.Count);
+        foreach (int f in removed) removedFacePtrToIndex[view.Faces[f].Pointer] = f;
         var anyCorner = new Dictionary<int, Loop>();
         foreach (int f in plan.Remove.Concat(Enumerable.Range(0, view.Faces.Count)))
             foreach (int v in view.Corners[f]) if (!anyCorner.ContainsKey(v)) anyCorner[v] = view.CornerIn(f, v)!;
@@ -313,8 +315,17 @@ public static partial class MeshTools
                     es[k].DisableFlag(ElementFlags.Sharp);
                 }
             }
-            made.Add((mesh.CreateFace(new Il2CppReferenceArray<Vertex>(vs), new Il2CppReferenceArray<Edge>(es), source,
-                new Il2CppStructArray<ushort>(nf.Corners.Select(i => (ushort)Math.Round(Thickness(nf.Source, i))).ToArray())), nf.Source));
+            var created = mesh.CreateFace(new Il2CppReferenceArray<Vertex>(vs), new Il2CppReferenceArray<Edge>(es), source,
+                new Il2CppStructArray<ushort>(nf.Corners.Select(i => (ushort)Math.Round(Thickness(nf.Source, i))).ToArray()));
+            if (created == null) throw new InvalidOperationException("a replacement face could not be created cleanly");
+            // If EditMesh.CreateFace returned an existing face that was scheduled for deletion (same vertex set),
+            // keep that face alive instead of letting FinishDelete destroy it out from under `made`!
+            if (removedFacePtrToIndex.TryGetValue(created.Pointer, out int reusedFaceIdx))
+            {
+                removed.Remove(reusedFaceIdx);
+                removedFacePtrToIndex.Remove(created.Pointer);
+            }
+            made.Add((created, nf.Source));
         }
         foreach (int f in removed)
         {
@@ -351,7 +362,12 @@ public static partial class MeshTools
         var (kept, lost) = rivets.Place(made.Select(m => m.Face), reach: rivetReach);
         FinishDelete(mesh);
         afterApply?.Invoke(made);
-        var problems = made.Select(m => HoleQuality.Problem(m.Face)).Where(p => p != null).Distinct().ToList();
+        var problems = made.Select(m =>
+        {
+            if (m.Face == null || m.Face.HasFlag(ElementFlags.Delete) || m.Face.firstLoop == null)
+                return "face was deleted or unlinked during rebuild";
+            return HoleQuality.Problem(m.Face);
+        }).Where(p => p != null).Distinct().ToList();
         return (true, $"{did}: {removed.Count} faces became {made.Count}, {plan.Points.Count} new points" +
                       (rivets.Count == 0 ? "" : $", rivets {kept} kept" + (lost > 0 ? $" {lost} lost" : "")) +
                       (problems.Count == 0 ? ", mesh checks OK" : ", MESH CHECK FAILED: " + string.Join("; ", problems)));
@@ -534,90 +550,187 @@ public static partial class MeshTools
 
     // ---------- the tools ----------
 
-    static MeshPlans.FlattenMode flattenMode;
-    static readonly string[] FlattenNames = { "Mode: best-fit plane", "Mode: level (same height)", "Mode: sideways (same X)", "Mode: lengthways (same Z)" };
-    static float insetMm = 50, bevelMm = 30, flatAngle = 5, radiusMm = 500;
-    static float smoothMm = 30, filletRadiusMm = 30;
-    static int smoothSegments = 4, filletSegments = 4, splitSections = 2;
-    static bool filletAutoControls = true;
-    static float filletControlMm = 1;
-    static bool splitOtherDirection;
+    internal static MeshPlans.FlattenMode flattenMode;
+    internal static readonly string[] FlattenNames = { "Mode: best-fit plane", "Mode: level (same height)", "Mode: sideways (same X)", "Mode: lengthways (same Z)" };
+    internal static float insetMm = 50, bevelMm = 30;
+    internal static int bevelSegments = 1;
+    internal static float edgeProfilePct = 50f;
+    internal static bool edgeClampOverlap = true;
+    internal static float sharpCreaseDeg = 30f;
+    internal static int edgeRoundingMode = 0; // 0 = Chamfer / Bevel, 1 = Smooth Bevel, 2 = True Fillet
+    internal static bool LastRoundingClamped { get; private set; }
+    internal static float LastRoundingAppliedMm { get; private set; }
+    static readonly List<IntPtr> lastRoundedFaces = new();
+    static IntPtr lastRoundedMeshPtr;
+    internal static bool HasLastRoundedFaces => lastRoundedFaces.Count > 0;
+    internal static float flatAngle = 5;
+    static float radiusMm = 500;
+    internal static float smoothMm = 30, filletRadiusMm = 30;
+    internal static int smoothSegments = 4, filletSegments = 4, splitSections = 2;
+    internal static bool filletAutoControls = true;
+    internal static float filletControlMm = 1;
+    internal static bool splitOtherDirection;
     static IntPtr lastSplitMesh;
     static List<Num[]> lastSplitFaces = new();
     static bool proportional, halfGrid;
+    static float lastRadiusSeen = 500f;
+    static float proportionalRingUntil;
+    static bool proportionalTransforming;
+
+    internal static bool ProportionalOn
+    {
+        get => proportional;
+        set => proportional = value;
+    }
+    internal static float ProportionalRadiusMm
+    {
+        get => radiusMm;
+        set
+        {
+            float clamped = Math.Clamp(value, 10f, 5000f);
+            if (MathF.Abs(clamped - radiusMm) > 1e-3f) proportionalRingUntil = Time.unscaledTime + 1.5f;
+            radiusMm = clamped;
+            lastRadiusSeen = clamped;
+        }
+    }
+    internal static PrecisionGeometry.FalloffShape ProportionalFalloff
+    {
+        get => proportionalFalloff;
+        set => proportionalFalloff = value;
+    }
+    internal static bool HalfGridOn
+    {
+        get => halfGrid;
+        set => halfGrid = value;
+    }
+    internal static void RestoreHalfGridNow() => RestoreHalfGrid();
+    internal static bool HasFlashlight => flashlight != null;
+    internal static bool ShadowsOff => shadowsOff;
+    internal static bool OrthoOn => ortho;
+    internal static float OrthoZoom
+    {
+        get => orthoZoom;
+        set => orthoZoom = value;
+    }
+    internal static int OrthoBackdrop
+    {
+        get => backdrop;
+        set => backdrop = Math.Clamp(value, 0, BackdropNames.Length - 1);
+    }
+    internal static void CycleFlattenMode() => flattenMode = (MeshPlans.FlattenMode)(((int)flattenMode + 1) % FlattenNames.Length);
+    internal static void CycleMirrorKeep() => mirrorKeep = (MeshPlans.MirrorKeep)(((int)mirrorKeep + 1) % KeepNames.Length);
 
     static void Flatten(PlateStructureEditor e)
     {
-        bool mirror = e.meshEditor.Symmetry;
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         var mode = flattenMode;
         Run(e, "Flatten", mesh =>
         {
-            var v = new View(mesh);
-            var points = new HashSet<int>(v.SelectedPoints);
-            foreach (int f in v.SelectedFaces) points.UnionWith(v.Corners[f]);
-            if (mirror && mode == MeshPlans.FlattenMode.Sideways)
-            {
-                // Both sides selected: each side gets one x (the other side's is its mirror), not one x for both.
-                var pairs = MeshPlans.Twins(v.Pos, points, Tolerance);
-                points.ExceptWith(points.Where(p => v.Pos[p].X < 0 && pairs.TryGetValue(p, out int t) && t != p && points.Contains(t)).ToList());
-            }
-            Num? normal = v.SelectedFaces.Count > 0 ? v.SelectedFaces.Aggregate(Num.Zero, (s, f) => s + HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList())) : null;
-            var moved = MeshPlans.Flatten(v.Pos, points, mode, normal);
-            if (moved.Count == 0) return (false, "select three or more points (two to level them)");
-            if (mirror)
-                foreach (var (p, twin) in MeshPlans.Twins(v.Pos, points, Tolerance))
-                    if (!points.Contains(twin)) moved[twin] = new Num(-moved[p].X, moved[p].Y, moved[p].Z);
-            if (MeshPlans.Folds(v.Pos, v.Corners, moved) is string folds) return (false, "not done: " + folds);
-            foreach (var (p, at) in moved) v.Verts[p].position = new Vector3(at.X, at.Y, at.Z);
-            mesh.MarkDirty(MeshDirtyFlags.All);
-            return (true, $"flattened {moved.Count} points");
+            var res = ApplyFlattenToMesh(mesh, mirror, mode);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Flatten);
+    }
+
+    static (bool Done, string Message) ApplyFlattenToMesh(EditMesh mesh, bool mirror, MeshPlans.FlattenMode mode)
+    {
+        var v = new View(mesh);
+        var points = new HashSet<int>(v.SelectedPoints);
+        foreach (int f in v.SelectedFaces) points.UnionWith(v.Corners[f]);
+        if (mirror && mode == MeshPlans.FlattenMode.Sideways)
+        {
+            // Both sides selected: each side gets one x (the other side's is its mirror), not one x for both.
+            var pairs = MeshPlans.Twins(v.Pos, points, Tolerance);
+            points.ExceptWith(points.Where(p => v.Pos[p].X < 0 && pairs.TryGetValue(p, out int t) && t != p && points.Contains(t)).ToList());
+        }
+        Num? normal = v.SelectedFaces.Count > 0 ? v.SelectedFaces.Aggregate(Num.Zero, (s, f) => s + HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList())) : null;
+        var moved = MeshPlans.Flatten(v.Pos, points, mode, normal);
+        if (moved.Count == 0) return (false, "select three or more points (two to level them)");
+        if (mirror)
+            foreach (var (p, twin) in MeshPlans.Twins(v.Pos, points, Tolerance))
+                if (!points.Contains(twin)) moved[twin] = new Num(-moved[p].X, moved[p].Y, moved[p].Z);
+        if (MeshPlans.Folds(v.Pos, v.Corners, moved) is string folds) return (false, "not done: " + folds);
+        foreach (var (p, at) in moved) v.Verts[p].position = new Vector3(at.X, at.Y, at.Z);
+        mesh.MarkDirty(MeshDirtyFlags.All);
+        return (true, $"flattened {moved.Count} points");
     }
 
     static void LoopCut(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Loop cut: switch to Edges and select an edge"); return; }
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Loop cut: select an edge first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.LoopCut);
+            return;
+        }
         bool mirror = e.meshEditor.Symmetry;
-        // One cut, as in Blender: the new loop is selected and the game's edge slide starts on it (Sprocket 0.2.57 and later).
-        bool slide = !dryRun && loopCuts == 1 && (Plugin.SlideAfterCut?.Value ?? true) && SlideAssist.Available, cut = false;
+        // One cut, as in Blender: the new loop is selected and the game's edge slide starts on it (Sprocket 0.2.57 and later)
+        // when Interactive tool drag is off (Legacy mode), without forcing a redundant second click after live drag.
+        bool slide = !dryRun && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting
+            && loopCuts == 1 && (Plugin.SlideAfterCut?.Value ?? true) && SlideAssist.Available, cut = false, ok = false;
         Run(e, "Loop cut", mesh =>
         {
             var v = new View(mesh);
             if (v.SelectedEdges.Count == 0) return (false, "select an edge first");
             var before = slide ? SlideAssist.Points(mesh) : null;
             var done = Apply(mesh, v, PrecisionGeometry.LoopCuts(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), loopCuts, loopOffset / 100), "loop cut");
-            if (done.Item1 && before != null) cut = SlideAssist.SelectNewLoop(mesh, before, mirror);
+            ok = done.Item1;
+            if (ok && before != null) cut = SlideAssist.SelectNewLoop(mesh, before, mirror);
             return done;
         });
         if (cut) SlideAssist.SlideSoon(e);
+        else if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.LoopCut);
     }
 
     static void Inset(PlateStructureEditor e)
     {
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedFaces.Count == 0)
+            { e.operations.NotifyError("Inset: select faces first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Inset);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float width = insetMm / 1000;
         Run(e, "Inset", mesh =>
         {
             var v = new View(mesh);
-            return Apply(mesh, v, MeshPlans.Inset(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), width), "inset");
+            var res = Apply(mesh, v, MeshPlans.Inset(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), width), "inset");
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Inset);
     }
 
-    static float extrudeMm = 100;
+    internal static float extrudeMm = 100;
 
     /// Extrude along normal (a Discord request: Blender's E on faces): the selected faces move out by a set distance
     /// along their own normal, with side faces to where they were. The moved faces stay selected, ready to move on.
     internal static void Extrude(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Face) { e.operations.NotifyError("Extrude along normal: switch to Faces and select faces"); return; }
-        bool mirror = e.meshEditor.Symmetry;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedFaces.Count == 0)
+            { e.operations.NotifyError("Extrude along normal: select faces first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Extrude);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float distance = extrudeMm / 1000;
         Run(e, "Extrude along normal", mesh =>
         {
             var v = new View(mesh);
             var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
             var normals = scope.ToDictionary(f => f, f => Unit(HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList())));
-            return Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, scope, distance), "extrude",
+            var res = Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, scope, distance), "extrude",
                 afterApply: made =>
                 {
                     // Only the moved faces stay selected (not the side walls or the points they left).
@@ -625,7 +738,11 @@ public static partial class MeshTools
                     foreach (var (face, source) in made)
                         if (Num.Dot(Unit(HoleRing.Normal(HoleQuality.Corners(face).ToList())), normals[source]) > 0.5f) Select(face, true);
                 });
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Extrude);
     }
 
     static Num Unit(Num n) => n.LengthSquared() > 0 ? Num.Normalize(n) : Num.Zero;
@@ -641,64 +758,308 @@ public static partial class MeshTools
         }
     }
 
-    static void Bevel(PlateStructureEditor e)
+    /// Pure-C# edge rounding planner (zero EditMesh dependency) used by ApplyToolToMesh AND ToolDragAssist
+    /// for < 0.2 ms live drag and popup scrub wireframe previews.
+    internal static MeshPlans.Rebuild PlanEdgeRoundingPure(
+        ToolId tool,
+        IReadOnlyList<Num> pos,
+        IReadOnlyList<int[]> corners,
+        IReadOnlyList<(int A, int B)> selectedEdges,
+        bool mirror,
+        out bool clamped,
+        out float appliedMm)
+    {
+        clamped = false;
+        appliedMm = 0f;
+        if (selectedEdges == null || selectedEdges.Count == 0)
+            return MeshPlans.Rebuild.Fail("select edges first");
+
+        IEnumerable<(int A, int B)> expanded = selectedEdges;
+        if (mirror)
+        {
+            var twins = MeshPlans.Twins(pos, selectedEdges.SelectMany(e => new[] { e.A, e.B }).Distinct(), Tolerance);
+            var used = corners.SelectMany(c => c.Select((p, k) => FaceMerge.Key(p, c[(k + 1) % c.Length]))).ToHashSet();
+            expanded = selectedEdges.Concat(selectedEdges
+                .Where(e => twins.ContainsKey(e.A) && twins.ContainsKey(e.B) && used.Contains(FaceMerge.Key(twins[e.A], twins[e.B])))
+                .Select(e => (twins[e.A], twins[e.B]))).Distinct();
+        }
+        var edges = expanded.Select(ed => FaceMerge.Key(ed.A, ed.B)).ToHashSet();
+        if (edges.Count == 0)
+            return MeshPlans.Rebuild.Fail("select edges first");
+
+        float profile = Math.Clamp(edgeProfilePct / 100f, 0f, 1f);
+        switch (tool)
+        {
+            case ToolId.Bevel:
+            {
+                int segs = Math.Clamp(bevelSegments, 1, 16);
+                var plan = MeshPlans.BevelWithInfo(pos, corners, edges, bevelMm / 1000f, segs, profile, edgeClampOverlap, out float w, out clamped);
+                appliedMm = w * 1000f;
+                return plan;
+            }
+            case ToolId.SmoothEdge:
+            {
+                int segs = Math.Clamp(smoothSegments, 2, 16);
+                var plan = MeshPlans.BevelWithInfo(pos, corners, edges, smoothMm / 1000f, segs, profile, edgeClampOverlap, out float w, out clamped);
+                appliedMm = w * 1000f;
+                return plan;
+            }
+            case ToolId.Fillet:
+            {
+                int segs = Math.Clamp(filletSegments, 2, 16);
+                float ctrl = filletAutoControls ? filletControlMm / 1000f : 0f;
+                var plan = EdgeFillet.RoundWithInfo(pos, corners, edges, filletRadiusMm / 1000f, segs, ctrl, edgeClampOverlap, out float r, out clamped);
+                appliedMm = r * 1000f;
+                if (plan.Why != null && plan.Why.Contains("flat faces", StringComparison.OrdinalIgnoreCase))
+                {
+                    plan = MeshPlans.BevelWithInfo(pos, corners, edges, filletRadiusMm / 1000f, segs, 0.5f, edgeClampOverlap, out float fw, out clamped);
+                    appliedMm = fw * 1000f;
+                }
+                return plan;
+            }
+            default:
+                return MeshPlans.Rebuild.Fail("unsupported rounding tool");
+        }
+    }
+
+    static (bool Done, string Message) ApplyEdgeRoundingToMesh(ToolId tool, EditMesh mesh, View v, bool mirror)
+    {
+        if (v.SelectedEdges.Count == 0) return (false, "select edges first");
+        var edges = WithTwins(v, v.SelectedEdges, mirror).Select(ed => FaceMerge.Key(ed.Item1, ed.Item2)).ToHashSet();
+        var plan = PlanEdgeRoundingPure(tool, v.Pos, v.Corners, v.SelectedEdges, mirror, out bool clamped, out float appliedMm);
+        if (!dryRun)
+        {
+            LastRoundingClamped = clamped;
+            LastRoundingAppliedMm = appliedMm;
+        }
+        ISet<(int, int)>? roundedEdges = (tool != ToolId.Bevel || bevelSegments >= 2) ? edges : null;
+        bool hardOuterSeams = tool != ToolId.Fillet && edgeProfilePct < 35f;
+        string did = tool switch
+        {
+            ToolId.Bevel => bevelSegments >= 2 ? "bevel" : "chamfer",
+            ToolId.SmoothEdge => "smooth edge",
+            ToolId.Fillet => filletAutoControls ? "fillet with control edges" : "fillet",
+            _ => "round edges",
+        };
+        if (clamped) did += $" (clamped to {appliedMm:0.#} mm)";
+        var origCount = v.Pos.Count;
+        return Apply(mesh, v, plan, did, preserveBevelEdges: true, roundedEdges: roundedEdges, hardOuterSeams: hardOuterSeams,
+            afterApply: dryRun ? null : made =>
+            {
+                lastRoundedFaces.Clear();
+                lastRoundedMeshPtr = mesh.Pointer;
+                var removedSet = plan.Remove.ToHashSet();
+                for (int i = 0; i < made.Count; i++)
+                {
+                    var (face, _) = made[i];
+                    if (face == null || face.HasFlag(ElementFlags.Delete)) continue;
+                    // Strip faces are the newly created faces whose corners are all new points (index >= origCount) or newly beveled quads/tris.
+                    if (i < plan.Add.Count && plan.Add[i].Corners.All(c => c >= origCount))
+                        lastRoundedFaces.Add(face.Pointer);
+                }
+                if (lastRoundedFaces.Count == 0)
+                {
+                    for (int i = 0; i < made.Count; i++)
+                    {
+                        var (face, src) = made[i];
+                        if (face != null && !face.HasFlag(ElementFlags.Delete) && removedSet.Contains(src))
+                            lastRoundedFaces.Add(face.Pointer);
+                    }
+                }
+            });
+    }
+
+    internal static void SelectSharpCreases(PlateStructureEditor e, float minAngleDeg) => Ui.Guard("Select sharp edges", () =>
+    {
+        if (Busy(e, "Select sharp edges") || e.meshEditor?.Mesh?.EditMesh is not { } mesh) return;
+        bool mirror = e.meshEditor.Symmetry;
+        var v = new View(mesh);
+        float cosMax = MathF.Cos(Math.Clamp(minAngleDeg, 1f, 179f) * (MathF.PI / 180f));
+
+        var faceNormals = new Num[v.Corners.Count];
+        for (int f = 0; f < v.Corners.Count; f++)
+            faceNormals[f] = Unit(HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList()));
+
+        var edgeFaces = new Dictionary<(int, int), List<int>>();
+        for (int f = 0; f < v.Corners.Count; f++)
+        {
+            var c = v.Corners[f];
+            for (int k = 0; k < c.Length; k++)
+            {
+                var key = FaceMerge.Key(c[k], c[(k + 1) % c.Length]);
+                (edgeFaces.TryGetValue(key, out var list) ? list : edgeFaces[key] = new List<int>(2)).Add(f);
+            }
+        }
+
+        HashSet<(int, int)>? scopeEdges = null;
+        if (v.SelectedFaces.Count > 0)
+        {
+            scopeEdges = new HashSet<(int, int)>();
+            foreach (int f in WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror))
+            {
+                var c = v.Corners[f];
+                for (int k = 0; k < c.Length; k++) scopeEdges.Add(FaceMerge.Key(c[k], c[(k + 1) % c.Length]));
+            }
+        }
+        else if (v.SelectedEdges.Count > 0)
+        {
+            scopeEdges = WithTwins(v, v.SelectedEdges, mirror).Select(ed => FaceMerge.Key(ed.Item1, ed.Item2)).ToHashSet();
+        }
+
+        var sharp = new HashSet<(int, int)>();
+        foreach (var (key, fs) in edgeFaces)
+        {
+            if (fs.Count != 2) continue;
+            if (scopeEdges != null && !scopeEdges.Contains(key)) continue;
+            Num n0 = faceNormals[fs[0]], n1 = faceNormals[fs[1]];
+            if (n0.LengthSquared() < 0.5f || n1.LengthSquared() < 0.5f) continue;
+            if (Num.Dot(n0, n1) <= cosMax) sharp.Add(key);
+        }
+
+        if (mirror && sharp.Count > 0)
+        {
+            foreach (var tw in WithTwins(v, sharp.ToList(), true))
+                sharp.Add(FaceMerge.Key(tw.Item1, tw.Item2));
+        }
+
+        if (sharp.Count == 0)
+        {
+            DesignEditor.Instance?.Say($"No sharp edges found (≥ {minAngleDeg:0.#}°).", 3);
+            return;
+        }
+
+        MeshSelection.SelectAsStep(e, "Select sharp edges", MeshEditType.Edge, m =>
+        {
+            var mv = new View(m);
+            for (int i = 0; i < m.edges.Count; i++)
+            {
+                var ed = m.edges[i];
+                if (ed == null || ed.HasFlag(ElementFlags.Delete) || ed.v0 == null || ed.v1 == null) continue;
+                if (sharp.Contains(FaceMerge.Key(mv.Id(ed.v0), mv.Id(ed.v1))))
+                    ed.EnableFlag(ElementFlags.Selected);
+            }
+        });
+        e.meshEditor.SelectType = MeshEditType.Edge;
+        e.meshEditor.SelectFlush();
+        DesignEditor.Instance?.Say($"Selected {sharp.Count} sharp edges (≥ {minAngleDeg:0.#}°).", 4);
+    });
+
+    internal static void SelectLastRoundedFaces(PlateStructureEditor e) => Ui.Guard("Select rounded strip faces", () =>
+    {
+        if (Busy(e, "Select rounded strip faces") || e.meshEditor?.Mesh?.EditMesh is not { } mesh) return;
+        if (lastRoundedFaces.Count == 0 || lastRoundedMeshPtr != mesh.Pointer)
+        {
+            DesignEditor.Instance?.Say("No recent rounded strip faces on this mesh.", 3);
+            return;
+        }
+        var targetPtrs = new HashSet<IntPtr>(lastRoundedFaces);
+        int selected = 0;
+        MeshSelection.SelectAsStep(e, "Select rounded strip faces", MeshEditType.Face, m =>
+        {
+            for (int i = 0; i < m.faces.Count; i++)
+            {
+                var f = m.faces[i];
+                if (f == null || f.HasFlag(ElementFlags.Delete) || !targetPtrs.Contains(f.Pointer)) continue;
+                Select(f, true);
+                selected++;
+            }
+        });
+        e.meshEditor.SelectType = MeshEditType.Face;
+        e.meshEditor.SelectFlush();
+        DesignEditor.Instance?.Say($"Selected {selected} rounded strip faces.", 4);
+    });
+
+    internal static void Bevel(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Bevel: switch to Edges and select edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
-        float width = bevelMm / 1000;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Bevel: select edges first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Bevel);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         Run(e, "Bevel", mesh =>
         {
-            var v = new View(mesh);
-            if (v.SelectedEdges.Count == 0) return (false, "select edges first");
-            return Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), width), "bevel", preserveBevelEdges: true);
+            var res = ApplyEdgeRoundingToMesh(ToolId.Bevel, mesh, new View(mesh), mirror);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Bevel);
     }
 
     internal static void SmoothEdge(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Smooth Edge: switch to Edges and select edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
-        float width = smoothMm / 1000; int segments = smoothSegments;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Smooth Edge: select edges first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.SmoothEdge);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         Run(e, "Smooth Edge", mesh =>
         {
-            var v = new View(mesh);
-            var edges = WithTwins(v, v.SelectedEdges, mirror).Select(e => FaceMerge.Key(e.Item1,e.Item2)).ToHashSet();
-            return Apply(mesh, v, MeshPlans.Bevel(v.Pos, v.Corners, edges, width, segments), "smooth edge", preserveBevelEdges: true, roundedEdges: edges);
+            var res = ApplyEdgeRoundingToMesh(ToolId.SmoothEdge, mesh, new View(mesh), mirror);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.SmoothEdge);
     }
 
     internal static void Fillet(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Fillet: switch to Edges and select edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
-        float radius = filletRadiusMm / 1000; int segments = filletSegments;
-        bool controls = filletAutoControls;
-        float controlSpacing = controls ? filletControlMm / 1000 : 0;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedEdges.Count == 0)
+            { e.operations.NotifyError("Fillet: select edges first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.Fillet);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         Run(e, "Fillet", mesh =>
         {
-            var v = new View(mesh);
-            var edges = WithTwins(v, v.SelectedEdges, mirror).Select(edge => FaceMerge.Key(edge.Item1, edge.Item2)).ToHashSet();
-            return Apply(mesh, v, EdgeFillet.Round(v.Pos, v.Corners, edges, radius, segments, controlSpacing), controls ? "fillet with control edges" : "fillet", preserveBevelEdges: true, roundedEdges: edges);
+            var res = ApplyEdgeRoundingToMesh(ToolId.Fillet, mesh, new View(mesh), mirror);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Fillet);
     }
 
     internal static void SplitEdges(PlateStructureEditor e)
     {
         if (e.meshEditor.SelectType != MeshEditType.Face) { e.operations.NotifyError("Split Face: switch to Faces and select the face to split"); return; }
-        bool mirror = e.meshEditor.Symmetry; int sections = splitSections, side = splitOtherDirection ? 1 : 0;
+        if (!dryRun && ToolDragAssist.WantDrag && !ToolDragAssist.CommitDirect && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+        {
+            if (e.meshEditor.Mesh?.EditMesh is { } m && new View(m).SelectedFaces.Count == 0)
+            { e.operations.NotifyError("Split Face: select a face first"); return; }
+            ToolDragAssist.StartDrag(e, ToolId.SplitFace);
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false; int sections = splitSections, side = splitOtherDirection ? 1 : 0;
         Run(e, "Split Face", mesh =>
         {
             var v = new View(mesh);
             var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
             if (scope.Count == 0) return (false, "select a face first");
             var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side+1)%v.Corners[f].Length])).ToList();
-            return Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, sections, scope), "split face", preserveBevelEdges: true,
+            var res = Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, sections, scope), "split face", preserveBevelEdges: true,
                 afterApply: made =>
                 {
                     lastSplitMesh = mesh.Pointer;
                     lastSplitFaces = made.Where(m => scope.Contains(m.Source)).Select(m => HoleQuality.Corners(m.Face)).ToList();
                 });
+            ok = res.Item1;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.SplitFace);
     }
 
     internal static void SelectBetweenSplits(PlateStructureEditor e) => Ui.Guard("Select between splits", () =>
@@ -726,207 +1087,684 @@ public static partial class MeshTools
 
     static void SelectFlat(PlateStructureEditor e)
     {
-        bool mirror = e.meshEditor.Symmetry;
+        bool mirror = e.meshEditor.Symmetry, ok = false;
         float angle = flatAngle;
         Run(e, "Select linked flat", mesh =>
         {
-            var v = new View(mesh);
-            if (v.SelectedFaces.Count == 0) return (false, "select a face first");
-            var found = MeshPlans.LinkedFlat(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), angle);
-            foreach (int f in found)
-            {
-                v.Faces[f].EnableFlag(ElementFlags.Selected);
-                var l = v.Faces[f].firstLoop;
-                for (int k = 0; k < v.Faces[f].vertexCount; k++, l = l.next) { l.vertex.EnableFlag(ElementFlags.Selected); l.edge.EnableFlag(ElementFlags.Selected); }
-            }
-            mesh.MarkDirty(MeshDirtyFlags.All);
-            return (true, $"selected {found.Count} faces ({found.Count - v.SelectedFaces.Count} more)");
+            var res = ApplySelectFlatToMesh(mesh, mirror, angle);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.SelectFlat);
+    }
+
+    static (bool Done, string Message) ApplySelectFlatToMesh(EditMesh mesh, bool mirror, float angle)
+    {
+        var v = new View(mesh);
+        if (v.SelectedFaces.Count == 0) return (false, "select a face first");
+        var found = MeshPlans.LinkedFlat(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), angle);
+        foreach (int f in found)
+        {
+            v.Faces[f].EnableFlag(ElementFlags.Selected);
+            var l = v.Faces[f].firstLoop;
+            for (int k = 0; k < v.Faces[f].vertexCount; k++, l = l.next) { l.vertex.EnableFlag(ElementFlags.Selected); l.edge.EnableFlag(ElementFlags.Selected); }
+        }
+        mesh.MarkDirty(MeshDirtyFlags.All);
+        return (true, $"selected {found.Count} faces ({found.Count - v.SelectedFaces.Count} more)");
     }
 
     static int bridgeCuts = 4;
     static float bridgeSmooth = 100; // percent: 0 straight across, 100 about round
-    static float mirrorMm = 5;
-    static MeshPlans.MirrorKeep mirrorKeep;
-    static readonly string[] KeepNames = { "Keep: meet halfway", "Keep: right side", "Keep: left side" };
+    static float bridgeBulge = 0;    // percent: -100 pinch .. +100 dome
+    static int bridgeTwist = 0;      // -16 .. +16 steps
+    static BridgeMode bridgeMode = BridgeMode.Surface;
+    static float bridgeMergeFactor = 0.5f;
+    static bool bridgeClosedLoft;
+    static bool bridgeFlipSmooth;
+    static BulgeDirection bridgeBulgeDir = BulgeDirection.Auto;
+    static float bridgeStartAngle;     // degrees: -90 .. +90
+    static float bridgeEndAngle;       // degrees: -90 .. +90
+    static float bridgeArchMm;         // mm: -500 .. +500 (local Normal arch)
+    static float bridgeSweepMm;        // mm: -500 .. +500 (local Right lateral sweep)
+    static float bridgeLean;           // percent: -100 .. +100 (peak lean along span)
+    static float bridgeProfile;        // percent: -100 .. +100 (crease .. round .. box)
+    static bool bridgeSmoothShade = true;
+    static float bridgeBootSlack = 118f; // percent: 100 .. 140
+    static int bridgeBootPleats = 3;     // 0 .. 10
+    static readonly string[] BridgeModeNames = { "Mode: Surface", "Mode: Spline", "Mode: Linear", "Mode: Merge / Weld", "Mode: Canvas Boot" };
+
+    internal static int BridgeCuts { get => bridgeCuts; set => bridgeCuts = Math.Clamp(value, 0, 32); }
+    internal static float BridgeSmooth { get => bridgeSmooth; set => bridgeSmooth = Math.Clamp(value, 0f, 200f); }
+    internal static float BridgeBulge { get => bridgeBulge; set => bridgeBulge = Math.Clamp(value, -100f, 100f); }
+    internal static int BridgeTwist { get => bridgeTwist; set => bridgeTwist = Math.Clamp(value, -16, 16); }
+    internal static BridgeMode BridgeModeValue { get => bridgeMode; set => bridgeMode = value; }
+    internal static float BridgeMergeFactor { get => bridgeMergeFactor; set => bridgeMergeFactor = Math.Clamp(value, 0f, 1f); }
+    internal static bool BridgeClosedLoft { get => bridgeClosedLoft; set => bridgeClosedLoft = value; }
+    internal static bool BridgeFlipSmooth { get => bridgeFlipSmooth; set => bridgeFlipSmooth = value; }
+    internal static BulgeDirection BridgeBulgeDir { get => bridgeBulgeDir; set => bridgeBulgeDir = value; }
+    internal static float BridgeStartAngle { get => bridgeStartAngle; set => bridgeStartAngle = Math.Clamp(value, -90f, 90f); }
+    internal static float BridgeEndAngle { get => bridgeEndAngle; set => bridgeEndAngle = Math.Clamp(value, -90f, 90f); }
+    internal static float BridgeArchMm { get => bridgeArchMm; set => bridgeArchMm = Math.Clamp(value, -500f, 500f); }
+    internal static float BridgeSweepMm { get => bridgeSweepMm; set => bridgeSweepMm = Math.Clamp(value, -500f, 500f); }
+    internal static float BridgeLean { get => bridgeLean; set => bridgeLean = Math.Clamp(value, -100f, 100f); }
+    internal static float BridgeProfile { get => bridgeProfile; set => bridgeProfile = Math.Clamp(value, -100f, 100f); }
+    internal static bool BridgeSmoothShade { get => bridgeSmoothShade; set => bridgeSmoothShade = value; }
+    internal static float BridgeBootSlack { get => bridgeBootSlack; set => bridgeBootSlack = Math.Clamp(value, 100f, 140f); }
+    internal static int BridgeBootPleats { get => bridgeBootPleats; set => bridgeBootPleats = Math.Clamp(value, 0, 10); }
+    internal static string BridgeBulgeDirLabel => bridgeBulgeDir switch
+    {
+        BulgeDirection.Flip => "Flip",
+        BulgeDirection.UpY => "Up (Y)",
+        BulgeDirection.SideX => "Side (X)",
+        BulgeDirection.ForwardZ => "Fwd (Z)",
+        _ => "Auto",
+    };
+    internal static void StepBridgeBulgeDir(int dir) =>
+        bridgeBulgeDir = (BulgeDirection)(((int)bridgeBulgeDir + (dir >= 0 ? 1 : -1) + 5) % 5);
+    internal static void CycleBridgeMode() => bridgeMode = (BridgeMode)(((int)bridgeMode + 1) % BridgeModeNames.Length);
+    internal static void ResetBridgeCurve()
+    {
+        bridgeStartAngle = 0f;
+        bridgeEndAngle = 0f;
+        bridgeArchMm = 0f;
+        bridgeSweepMm = 0f;
+        bridgeLean = 0f;
+        bridgeProfile = 0f;
+        bridgeBulge = 0f;
+        bridgeFlipSmooth = false;
+        bridgeBulgeDir = BulgeDirection.Auto;
+    }
+
+    internal static BridgeOptions CurrentBridgeOptions() => new(
+        Cuts: bridgeCuts,
+        Smoothness: bridgeSmooth / 100f,
+        Bulge: bridgeBulge / 100f,
+        Twist: bridgeTwist,
+        Mode: bridgeMode,
+        MergeFactor: bridgeMergeFactor,
+        ClosedLoft: bridgeClosedLoft,
+        FlipSmooth: bridgeFlipSmooth,
+        BulgeDir: bridgeBulgeDir,
+        StartAngleDeg: bridgeStartAngle,
+        EndAngleDeg: bridgeEndAngle,
+        ArchOffset: new Num(bridgeSweepMm / 1000f, bridgeArchMm / 1000f, bridgeLean / 100f),
+        ProfileShape: bridgeProfile / 100f,
+        BootSlack: bridgeBootSlack / 100f,
+        BootPleats: bridgeBootPleats);
+
+    /// Cached pre-bridge snapshot enabling 60+ FPS in-place vertex deformation during BridgeGizmo drag and popup scrub.
+    sealed class BridgeDeformSnapshot
+    {
+        public readonly Num[] Pos;
+        public readonly int[][] Corners;
+        public readonly (int A, int B)[] Edges;
+        public readonly int[] Faces;
+        public readonly MeshEditType SelectType;
+        public readonly bool Mirror;
+        public readonly int BaseVertCount;
+        public readonly int ExpectedNewVerts;
+        public readonly BridgeLoft.StripFrame? Frame;
+        public readonly Dictionary<int, int>? Twins;
+
+        public BridgeDeformSnapshot(Num[] pos, int[][] corners, (int A, int B)[] edges, int[] faces,
+            MeshEditType selectType, bool mirror, int baseVertCount, int expectedNewVerts,
+            BridgeLoft.StripFrame? frame, Dictionary<int, int>? twins)
+        {
+            Pos = pos; Corners = corners; Edges = edges; Faces = faces;
+            SelectType = selectType; Mirror = mirror;
+            BaseVertCount = baseVertCount; ExpectedNewVerts = expectedNewVerts;
+            Frame = frame; Twins = twins;
+        }
+    }
+
+    static BridgeDeformSnapshot? lastBridgeSnapshot;
+    internal static BridgeLoft.StripFrame? LastBridgeFrame => lastBridgeSnapshot?.Frame;
+
+    /// 60+ FPS Live Clay Deformation: re-evaluates BridgeLoft on the cached pre-bridge snapshot with current
+    /// Bridge options and writes `plan.Points[k].P` directly into `liveMesh.vertices[BaseVertCount + k].position`
+    /// (zero topology rebuild, zero Undo churn!). Returns false if topology/vertex count changed (caller falls back).
+    internal static bool TryDeformBridgeInPlace(EditMesh? liveMesh)
+    {
+        if (liveMesh == null || lastBridgeSnapshot is not { } snap) return false;
+        if (snap.ExpectedNewVerts <= 0) return false;
+        var verts = liveMesh.vertices;
+        if (verts == null || verts.Count < snap.BaseVertCount + snap.ExpectedNewVerts) return false;
+
+        var opts = CurrentBridgeOptions();
+        MeshPlans.Rebuild plan = snap.SelectType == MeshEditType.Face
+            ? BridgeLoft.BridgeFaces(snap.Pos, snap.Corners, snap.Faces, opts, snap.Twins)
+            : BridgeLoft.BridgeEdges(snap.Pos, snap.Corners, snap.Edges, opts, snap.Twins);
+
+        if (plan.Why != null || plan.Points.Count != snap.ExpectedNewVerts) return false;
+
+        for (int k = 0; k < plan.Points.Count; k++)
+        {
+            var p = plan.Points[k].P;
+            verts[snap.BaseVertCount + k].position = new Vector3(p.X, p.Y, p.Z);
+        }
+        liveMesh.MarkDirty(MeshDirtyFlags.Geometry);
+        return true;
+    }
+
+    static void ApplyBridgeShading(EditMesh mesh, int oldVertCount, List<(Face Face, int Source)> made, bool smoothShade)
+    {
+        var visited = new HashSet<IntPtr>();
+        foreach (var (face, _) in made)
+        {
+            var l = face.firstLoop;
+            for (int k = 0; k < face.vertexCount && l != null; k++, l = l.next)
+            {
+                var edge = l.edge;
+                if (edge == null || !visited.Add(edge.Pointer)) continue;
+                // Interior bridge edges touch at least one newly created bridge vertex (or connect across the strip).
+                bool interior = edge.v0.index >= oldVertCount || edge.v1.index >= oldVertCount;
+                if (!interior) continue;
+                if (smoothShade) edge.DisableFlag(ElementFlags.Sharp);
+                else edge.EnableFlag(ElementFlags.Sharp);
+            }
+        }
+    }
+
+    /// Live 3D wireframe preview for RadialWheelMenu parametric slices (uses dryRun + Outline).
+    internal static void PreviewTool(PlateStructureEditor e, Action<PlateStructureEditor> tool)
+    {
+        if (e?.meshEditor?.Mesh?.EditMesh is not { } mesh || !MeshSelection.TryMeshFrame(e, out var frame) || Camera.main is not { } camera) return;
+        string key = $"wheel|{tool.Method.Name}|{mesh.Pointer}|{mesh.vertices.Count}|{mesh.faces.Count}|{mesh.selectedVertexCount}|{mesh.selectedEdgeCount}|{mesh.selectedFaceCount}|{e.meshEditor.Symmetry}|{bridgeCuts}|{bridgeSmooth:F0}|{bridgeBulge:F0}|{bridgeTwist}|{(int)bridgeMode}|{bridgeMergeFactor:F2}|{bridgeClosedLoft}|{bridgeFlipSmooth}|{(int)bridgeBulgeDir}|{bridgeStartAngle:F1}|{bridgeEndAngle:F1}|{bridgeArchMm:F1}|{bridgeSweepMm:F1}|{bridgeLean:F0}|{bridgeProfile:F0}|{bridgeSmoothShade}|{bridgeBootSlack:F0}|{bridgeBootPleats}|{ToolSettings.Fingerprint()}";
+        if (hoverWire?.Key != key)
+        {
+            hoverWire = (key, Array.Empty<Vector3>(), Array.Empty<int[]>(), false);
+            var split = (lastSplitMesh, lastSplitFaces);
+            dryRun = true;
+            try { tool(e); }
+            finally { dryRun = false; (lastSplitMesh, lastSplitFaces) = split; }
+        }
+        if (Event.current?.type == EventType.Repaint && hoverWire is { Points.Length: > 0 } wire)
+            GeometryPreview.DrawWire(camera, wire.Points, wire.Faces, frame, wire.Gone ? new Color(1, .3f, .25f) : new Color(1, .85f, .2f));
+    }
+
+    internal static float mirrorMm = 5;
+    internal static MeshPlans.MirrorKeep mirrorKeep;
+    internal static readonly string[] KeepNames = { "Keep: meet halfway", "Keep: right side", "Keep: left side" };
 
     static Num Image(Num p) => new(-p.X, p.Y, p.Z);
 
-    /// Bridge (Blender's Bridge Edge Loops): two chains of selected edges joined by a strip of faces.
+    /// Bridge & Loft 2.0: works in Edges mode (2 chains equal or unequal, 3+ chains multi-loop loft,
+    /// Weld/Merge loops, or 1 closed loop -> Grid Fill) and Faces mode (tunnel punching & solid struts).
     internal static void Bridge(PlateStructureEditor e)
     {
-        if (e.meshEditor.SelectType != MeshEditType.Edge) { e.operations.NotifyError("Bridge: switch to Edges and select two chains of edges"); return; }
-        bool mirror = e.meshEditor.Symmetry;
-        int cuts = bridgeCuts;
-        float smooth = bridgeSmooth / 100;
+        var selectType = e.meshEditor.SelectType;
+        if (selectType != MeshEditType.Edge && selectType != MeshEditType.Face)
+        {
+            e.operations.NotifyError("Bridge: switch to Edges (select chains or a closed loop) or Faces (select 2+ faces)");
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
+        var opts = CurrentBridgeOptions();
         Run(e, "Bridge", mesh =>
         {
             var v = new View(mesh);
-            if (v.SelectedEdges.Count == 0) return (false, "select two chains of edges first (the open edges of two plates)");
-            var twins = mirror ? MeshPlans.Twins(v.Pos, Enumerable.Range(0, v.Pos.Count), Tolerance) : null;
-            // The strip's open sides are new open edges on purpose, so gaps aren't checked; faces laid over each other are.
-            return Apply(mesh, v, MeshPlans.Bridge(v.Pos, v.Corners, v.SelectedEdges, cuts, smooth, twins), $"bridge ({cuts} cuts, {smooth:P0} smooth)", gaps: false);
+            var res = ApplyBridgeToMesh(mesh, v, mirror, selectType, opts, captureSnapshot: !dryRun);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Bridge);
+    }
+
+    static (bool Done, string Message) ApplyBridgeToMesh(EditMesh mesh, View v, bool mirror, MeshEditType selectType, BridgeOptions opts, bool captureSnapshot)
+    {
+        var twins = mirror ? MeshPlans.Twins(v.Pos, Enumerable.Range(0, v.Pos.Count), Tolerance) : null;
+        MeshPlans.Rebuild plan;
+        string desc;
+        if (selectType == MeshEditType.Face)
+        {
+            if (v.SelectedFaces.Count < 2) return (false, "select at least two separate faces (or face groups) to bridge");
+            plan = BridgeLoft.BridgeFaces(v.Pos, v.Corners, v.SelectedFaces, opts, twins);
+            desc = $"bridge faces ({opts.Mode}, {opts.Cuts} cuts)";
+        }
+        else
+        {
+            if (v.SelectedEdges.Count == 0) return (false, "select two or more edge chains to bridge/loft, or one closed loop to Grid Fill");
+            plan = BridgeLoft.BridgeEdges(v.Pos, v.Corners, v.SelectedEdges, opts, twins);
+            desc = $"bridge ({opts.Mode}, {opts.Cuts} cuts, {opts.Smoothness:P0} smooth)";
+        }
+
+        int oldVertCount = v.Pos.Count;
+        bool smoothShade = bridgeSmoothShade;
+        var res = Apply(mesh, v, plan, desc, gaps: false, afterApply: made => ApplyBridgeShading(mesh, oldVertCount, made, smoothShade));
+        if (res.Item1 && captureSnapshot)
+        {
+            var frame = BridgeLoft.ComputeStripFrame(v.Pos, v.Corners, v.SelectedEdges, selectType == MeshEditType.Face ? v.SelectedFaces : null, twins);
+            lastBridgeSnapshot = new BridgeDeformSnapshot(
+                v.Pos.ToArray(),
+                v.Corners.Select(c => c.ToArray()).ToArray(),
+                v.SelectedEdges.ToArray(),
+                v.SelectedFaces.ToArray(),
+                selectType,
+                mirror,
+                oldVertCount,
+                plan.Points.Count,
+                frame,
+                twins);
+        }
+        return res;
+    }
+
+    /// Pure mesh application for live drag previews and popup re-execution (never touches Undo/UI directly).
+    internal static (bool Done, string Message) ApplyToolToMesh(ToolId tool, EditMesh mesh, bool mirror, MeshEditType selectType = MeshEditType.Edge)
+    {
+        var v = new View(mesh);
+        switch (tool)
+        {
+            case ToolId.Bevel:
+            case ToolId.SmoothEdge:
+            case ToolId.Fillet:
+                return ApplyEdgeRoundingToMesh(tool, mesh, v, mirror);
+            case ToolId.Inset:
+                return Apply(mesh, v, MeshPlans.Inset(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), insetMm / 1000f), "inset");
+            case ToolId.Extrude:
+                return Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror), extrudeMm / 1000f), "extrude");
+            case ToolId.LoopCut:
+                if (v.SelectedEdges.Count == 0) return (false, "select an edge first");
+                return Apply(mesh, v, PrecisionGeometry.LoopCuts(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), loopCuts, loopOffset / 100f), "loop cut");
+            case ToolId.SplitFace:
+            {
+                var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
+                if (scope.Count == 0) return (false, "select a face first");
+                int side = splitOtherDirection ? 1 : 0;
+                var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side + 1) % v.Corners[f].Length])).ToList();
+                return Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, splitSections, scope), "split face", preserveBevelEdges: true);
+            }
+            case ToolId.Bridge:
+                return ApplyBridgeToMesh(mesh, v, mirror, selectType, CurrentBridgeOptions(), captureSnapshot: !dryRun);
+            case ToolId.GridFill:
+                return ApplyGridFillToMesh(mesh, v, mirror, bridgeSmooth / 100f, bridgeTwist);
+            case ToolId.Flatten:
+                return ApplyFlattenToMesh(mesh, mirror, flattenMode);
+            case ToolId.SelectFlat:
+                return ApplySelectFlatToMesh(mesh, mirror, flatAngle);
+            case ToolId.FixMirror:
+                return ApplyFixMirrorToMesh(mesh, mirrorMm / 1000f, mirrorKeep);
+            case ToolId.Circle:
+            {
+                Matrix4x4 frame = Matrix4x4.identity;
+                bool hasFrame = Hotkeys.Current != null && MeshSelection.TryMeshFrame(Hotkeys.Current, out frame);
+                return ApplyCircleToMesh(mesh, mirror, hasFrame, frame);
+            }
+            case ToolId.MergeFaces:
+                return MergeFaces.ApplyToMesh(mesh, mirror);
+            case ToolId.SetLength:
+            {
+                Matrix4x4 frame = Matrix4x4.identity;
+                bool hasFrame = Hotkeys.Current != null && MeshSelection.TryMeshFrame(Hotkeys.Current, out frame);
+                return ApplySetLengthToMesh(mesh, mirror, hasFrame, frame);
+            }
+            case ToolId.SetAngle:
+                return ApplySetAngleToMesh(mesh, mirror);
+            case ToolId.Symmetrize:
+            {
+                var vSym = new View(mesh);
+                return Apply(mesh, vSym, PlanarMeshClipper.Symmetrize(vSym.Pos, vSym.Corners, symmetrizePosToNeg),
+                    symmetrizePosToNeg ? "symmetrize +X → -X" : "symmetrize -X → +X", gaps: false);
+            }
+            case ToolId.TrisToQuads:
+            {
+                var vTq = new View(mesh);
+                var scopeTq = vTq.SelectedFaces.Count > 0 ? WithTwins(vTq, new HashSet<int>(vTq.SelectedFaces), mirror) : null;
+                return Apply(mesh, vTq, PlanarMeshClipper.TrisToQuads(vTq.Pos, vTq.Corners, scopeTq, trisToQuadsMaxAngle), "tris to quads", gaps: false, preserveBevelEdges: true);
+            }
+            case ToolId.PokeFace:
+            {
+                var vPoke = new View(mesh);
+                var scopePoke = WithTwins(vPoke, new HashSet<int>(vPoke.SelectedFaces), mirror);
+                if (scopePoke.Count == 0) return (false, "select faces to poke first");
+                return Apply(mesh, vPoke, PlanarMeshClipper.PokeFaces(vPoke.Pos, vPoke.Corners, scopePoke, pokeOffsetMm / 1000f), "poke face", gaps: false);
+            }
+            case ToolId.SpinLathe:
+                return CadGeneratorSessions.ApplySpinToMesh(mesh);
+            case ToolId.Relax:
+                return LoopAndSelectTools.ApplyRelaxToMesh(mesh, relaxIterations, relaxStrengthPct / 100f, relaxLockBoundary);
+            case ToolId.ArcBend:
+                return LoopAndSelectTools.ApplyArcBendToMesh(mesh, arcBendMm / 1000f, arcBendDirMode);
+            case ToolId.CheckerSelect:
+                return LoopAndSelectTools.ApplyCheckerSelectToMesh(mesh, checkerKeep, checkerSkip, checkerOffset);
+            default:
+                return (false, "unsupported tool");
+        }
+    }
+
+    static (bool Done, string Message) ApplyGridFillToMesh(EditMesh mesh, View v, bool mirror, float smooth, int offset)
+    {
+        if (v.SelectedEdges.Count < 3) return (false, "select a closed boundary loop of edges first");
+        var chains = MeshPlans.Chains(v.SelectedEdges.Select(ed => MeshPlans.Key(ed.A, ed.B)).Distinct().ToList(), out string? why);
+        if (why != null) return (false, why);
+        var twins = mirror ? MeshPlans.Twins(v.Pos, Enumerable.Range(0, v.Pos.Count), Tolerance) : null;
+        if (chains.Count == 2 && twins != null && chains[0].Closed && chains[1].Closed
+            && chains[1].Points.All(p => twins.TryGetValue(p, out int t) && chains[0].Points.Contains(t)))
+            chains = new List<MeshPlans.Chain> { chains[0] };
+        if (chains.Count != 1 || !chains[0].Closed)
+            return (false, "select a single closed boundary loop of edges to Grid Fill");
+        var plan = BridgeLoft.GridFillLoop(v.Pos, v.Corners, chains[0].Points, smooth, offset, twins);
+        return Apply(mesh, v, plan, $"grid fill ({chains[0].Points.Count} edges, {smooth:P0} smooth)", gaps: false);
+    }
+
+    static (bool Done, string Message) ApplyFixMirrorToMesh(EditMesh mesh, float tolerance, MeshPlans.MirrorKeep keep)
+    {
+        var v = new View(mesh);
+        var start = v.SelectedPoints.Count > 0 ? v.SelectedPoints.ToList() : Enumerable.Range(0, v.Pos.Count).ToList();
+        var (moved, unmatched) = MeshPlans.FixMirror(v.Pos, start, tolerance, keep);
+        if (MeshPlans.Folds(v.Pos, v.Corners, moved) is string folds) return (false, "not done: " + folds);
+        foreach (var (p, at) in moved) v.Verts[p].position = new Vector3(at.X, at.Y, at.Z);
+        if (unmatched.Count > 0)
+        {
+            var vertices = mesh.vertices;
+            for (int i = 0; i < vertices.Count; i++) vertices[i].DisableFlag(ElementFlags.Selected);
+            var edges = mesh.edges;
+            for (int i = 0; i < edges.Count; i++) edges[i].DisableFlag(ElementFlags.Selected);
+            var faces = mesh.faces;
+            for (int i = 0; i < faces.Count; i++) faces[i].DisableFlag(ElementFlags.Selected);
+            foreach (int p in unmatched) v.Verts[p].EnableFlag(ElementFlags.Selected);
+        }
+        mesh.MarkDirty(MeshDirtyFlags.All);
+        string scope = v.SelectedPoints.Count > 0 ? "selected points" : "whole shape";
+        return (true, $"{scope}: {moved.Count} points moved to match (within {mirrorMm:0.#} mm)" +
+                      (unmatched.Count == 0 ? ", every point has its mirror image" : $", {unmatched.Count} have no mirror image and are selected: the sides differ there (merged, split or filled on one side only)"));
+    }
+
+    /// Commits `tool` once through `MeshTools.Run` (used by `ToolDragAssist` on drag confirm and popup adjust).
+    internal static bool ExecuteToolNow(PlateStructureEditor e, ToolId tool)
+    {
+        bool ok = false;
+        string name = tool switch
+        {
+            ToolId.Bevel => "Bevel",
+            ToolId.SmoothEdge => "Smooth Edge",
+            ToolId.Fillet => "Fillet",
+            ToolId.Inset => "Inset",
+            ToolId.Extrude => "Extrude along normal",
+            ToolId.LoopCut => "Loop cut",
+            ToolId.SplitFace => "Split Face",
+            ToolId.Bridge => "Bridge",
+            ToolId.GridFill => "Grid fill",
+            ToolId.Flatten => "Flatten",
+            ToolId.SelectFlat => "Select linked flat",
+            ToolId.FixMirror => "Fix mirror",
+            ToolId.Circle => "Circle",
+            ToolId.MergeFaces => "Merge faces",
+            ToolId.SetLength => "Set selection length",
+            ToolId.SetAngle => "Set exact angle",
+            ToolId.Symmetrize => "Symmetrize mesh",
+            ToolId.TrisToQuads => "Tris to quads",
+            ToolId.PokeFace => "Poke face",
+            ToolId.SpinLathe => "Spin / Lathe",
+            ToolId.Relax => "LoopTools Relax",
+            ToolId.ArcBend => "LoopTools Arc Bend",
+            ToolId.CheckerSelect => "Checker select",
+            _ => "Tool",
+        };
+        if (tool == ToolId.MergeFaces) return MergeFaces.ApplyFromPopup(e);
+        bool mirror = e.meshEditor.Symmetry;
+        var selectType = e.meshEditor.SelectType;
+        bool slideLoop = tool == ToolId.LoopCut && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting && loopCuts == 1
+            && (Plugin.SlideAfterCut?.Value ?? true) && SlideAssist.Available;
+        bool slid = false;
+        Run(e, name, mesh =>
+        {
+            if (tool == ToolId.LoopCut && slideLoop)
+            {
+                var v = new View(mesh);
+                if (v.SelectedEdges.Count == 0) return (false, "select an edge first");
+                var before = SlideAssist.Points(mesh);
+                var res = Apply(mesh, v, PrecisionGeometry.LoopCuts(v.Pos, v.Corners, WithTwins(v, v.SelectedEdges, mirror), loopCuts, loopOffset / 100f), "loop cut");
+                ok = res.Item1;
+                if (ok) slid = SlideAssist.SelectNewLoop(mesh, before, mirror);
+                return res;
+            }
+            if (tool == ToolId.Extrude)
+            {
+                var v = new View(mesh);
+                var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
+                var normals = scope.ToDictionary(f => f, f => Unit(HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList())));
+                var res = Apply(mesh, v, MeshPlans.Extrude(v.Pos, v.Corners, scope, extrudeMm / 1000f), "extrude",
+                    afterApply: made =>
+                    {
+                        foreach (var (face, _) in made) Select(face, false);
+                        foreach (var (face, source) in made)
+                            if (Num.Dot(Unit(HoleRing.Normal(HoleQuality.Corners(face).ToList())), normals[source]) > 0.5f) Select(face, true);
+                    });
+                ok = res.Item1;
+                return res;
+            }
+            if (tool == ToolId.SplitFace)
+            {
+                var v = new View(mesh);
+                var scope = WithTwins(v, new HashSet<int>(v.SelectedFaces), mirror);
+                if (scope.Count == 0) return (false, "select a face first");
+                int side = splitOtherDirection ? 1 : 0;
+                var edges = scope.Select(f => (v.Corners[f][side], v.Corners[f][(side + 1) % v.Corners[f].Length])).ToList();
+                var res = Apply(mesh, v, EdgeSubdivision.Split(v.Pos, v.Corners, edges, splitSections, scope), "split face", preserveBevelEdges: true,
+                    afterApply: made =>
+                    {
+                        lastSplitMesh = mesh.Pointer;
+                        lastSplitFaces = made.Where(m => scope.Contains(m.Source)).Select(m => HoleQuality.Corners(m.Face)).ToList();
+                    });
+                ok = res.Item1;
+                return res;
+            }
+            var result = ApplyToolToMesh(tool, mesh, mirror, selectType);
+            ok = result.Done;
+            return result;
+        });
+        if (slid) SlideAssist.SlideSoon(e);
+        return ok;
+    }
+
+    /// Curved Quad Grid Fill for a single closed boundary loop in Edges mode.
+    internal static void GridFill(PlateStructureEditor e)
+    {
+        if (e.meshEditor.SelectType != MeshEditType.Edge)
+        {
+            e.operations.NotifyError("Grid fill: switch to Edges and select a closed boundary loop");
+            return;
+        }
+        bool mirror = e.meshEditor.Symmetry, ok = false;
+        float smooth = bridgeSmooth / 100f;
+        int offset = bridgeTwist;
+        Run(e, "Grid fill", mesh =>
+        {
+            var v = new View(mesh);
+            var res = ApplyGridFillToMesh(mesh, v, mirror, smooth, offset);
+            ok = res.Done;
+            return res;
+        });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.GridFill);
+    }
+
+    internal static float circleDiameterMm;      // 0 = Auto (average radius)
+    internal static float circleFlattenPct = 100f; // 0..100% (100 = flat plane, <100 conforms to curved surface)
+    internal static float circleTwistDeg;        // -180..+180 degrees
+
+    static (bool Done, string Message) ApplyCircleToMesh(EditMesh mesh, bool mirror, bool hasFrame, Matrix4x4 frame)
+    {
+        var v = new View(mesh);
+        var points = new HashSet<int>(v.SelectedPoints);
+        foreach (int f in v.SelectedFaces) points.UnionWith(v.Corners[f]);
+        if (points.Count < 3) return (false, "select three or more points round a loop (Alt+click an edge selects a loop)");
+
+        // Convert world diameter (mm) to local mesh radius (0 = auto average radius).
+        float localRadius = 0f;
+        if (circleDiameterMm > 0.5f)
+        {
+            float worldR = (circleDiameterMm / 1000f) * 0.5f;
+            float scale = hasFrame ? frame.lossyScale.magnitude / MathF.Sqrt(3f) : 1f;
+            localRadius = scale > 1e-5f ? worldR / scale : worldR;
+        }
+        float flatten = Math.Clamp(circleFlattenPct / 100f, 0f, 1f);
+        float twistDeg = circleTwistDeg;
+
+        Num? NormalOf(ICollection<int> pts)
+        {
+            var matchingFaces = v.SelectedFaces.Where(f => v.Corners[f].Count(pts.Contains) >= 3).ToList();
+            if (matchingFaces.Count == 0 && v.SelectedFaces.Count > 0)
+                matchingFaces = v.SelectedFaces.Where(f => v.Corners[f].Any(pts.Contains)).ToList();
+            if (matchingFaces.Count > 0)
+            {
+                var sum = matchingFaces.Aggregate(Num.Zero, (s, f) => s + HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList()));
+                if (sum.LengthSquared() > 1e-12f) return Num.Normalize(sum);
+            }
+            var plateFace = v.Corners
+                .Where(c => c.Count(pts.Contains) >= 3)
+                .Select(c => HoleRing.Normal(c.Select(p => v.Pos[p]).ToList()))
+                .FirstOrDefault(n => n.LengthSquared() > 1e-12f);
+            if (plateFace.LengthSquared() > 1e-12f)
+                return Num.Normalize(plateFace);
+            return null;
+        }
+
+        var moved = new Dictionary<int, Num>();
+        if (mirror)
+        {
+            var twins = MeshPlans.Twins(v.Pos, points, Tolerance);
+            var posSide = points.Where(p => v.Pos[p].X > Tolerance).ToList();
+            var negSide = points.Where(p => v.Pos[p].X < -Tolerance).ToList();
+
+            bool edgesCrossCenter = v.Corners.Any(c =>
+            {
+                for (int k = 0; k < c.Length; k++)
+                {
+                    int p1 = c[k], p2 = c[(k + 1) % c.Length];
+                    if (points.Contains(p1) && points.Contains(p2))
+                    {
+                        if ((v.Pos[p1].X > Tolerance && v.Pos[p2].X < -Tolerance) ||
+                            (v.Pos[p1].X < -Tolerance && v.Pos[p2].X > Tolerance))
+                            return true;
+                    }
+                }
+                return false;
+            }) || v.SelectedEdges.Any(ed =>
+                (v.Pos[ed.A].X > Tolerance && v.Pos[ed.B].X < -Tolerance) ||
+                (v.Pos[ed.A].X < -Tolerance && v.Pos[ed.B].X > Tolerance));
+
+            bool crossesCenter = points.Any(p => Math.Abs(v.Pos[p].X) <= Tolerance) || edgesCrossCenter;
+
+            if (!crossesCenter && posSide.Count >= 3)
+            {
+                var movedPos = MeshPlans.Circle(v.Pos, posSide, localRadius, NormalOf(posSide), flatten, twistDeg);
+                if (movedPos.Count == 0) return (false, "these points lie along a line: select points round a loop");
+                foreach (var (p, at) in movedPos)
+                {
+                    moved[p] = at;
+                    if (twins.TryGetValue(p, out int twin)) moved[twin] = Image(at);
+                }
+            }
+            else if (!crossesCenter && negSide.Count >= 3)
+            {
+                var movedNeg = MeshPlans.Circle(v.Pos, negSide, localRadius, NormalOf(negSide), flatten, twistDeg);
+                if (movedNeg.Count == 0) return (false, "these points lie along a line: select points round a loop");
+                foreach (var (p, at) in movedNeg)
+                {
+                    moved[p] = at;
+                    if (twins.TryGetValue(p, out int twin)) moved[twin] = Image(at);
+                }
+            }
+            else
+            {
+                var faceNorm = NormalOf(points);
+                Num? symNormal = faceNorm is { } n && (n.Y != 0 || n.Z != 0) ? Num.Normalize(new Num(0, n.Y, n.Z)) : null;
+                var movedMid = MeshPlans.Circle(v.Pos, points, localRadius, symNormal, flatten, twistDeg);
+                if (movedMid.Count == 0) return (false, "these points lie along a line: select points round a loop");
+                foreach (var (p, at) in movedMid) moved[p] = at;
+                var midCenter = points.Aggregate(Num.Zero, (s, p) => s + v.Pos[p]) / points.Count;
+                midCenter.X = 0;
+                float midRadius = points.Average(p => Num.Distance(moved[p], midCenter));
+                foreach (var (p, twin) in twins)
+                {
+                    if (twin == p) { moved[p] = new Num(0, moved[p].Y, moved[p].Z); continue; }
+                    if (!points.Contains(twin)) { moved[twin] = Image(moved[p]); continue; }
+                    if (p < twin) continue;
+                    var meet = (moved[p] + Image(moved[twin])) / 2;
+                    var dir = meet - midCenter;
+                    dir.X = (moved[p].X - moved[twin].X) / 2;
+                    if (dir.LengthSquared() > 1e-12f)
+                    {
+                        var proj = midCenter + midRadius * Num.Normalize(dir);
+                        moved[p] = proj;
+                        moved[twin] = Image(proj);
+                    }
+                    else
+                    {
+                        moved[p] = meet;
+                        moved[twin] = Image(meet);
+                    }
+                }
+            }
+        }
+        else
+        {
+            var movedOnce = MeshPlans.Circle(v.Pos, points, localRadius, NormalOf(points), flatten, twistDeg);
+            if (movedOnce.Count == 0) return (false, "these points lie along a line: select points round a loop");
+            foreach (var (p, at) in movedOnce) moved[p] = at;
+        }
+        if (MeshPlans.Folds(v.Pos, v.Corners, moved) is string folds) return (false, "not done: " + folds);
+        foreach (var (p, at) in moved) v.Verts[p].position = new Vector3(at.X, at.Y, at.Z);
+        mesh.MarkDirty(MeshDirtyFlags.All);
+        var c = points.Aggregate(Num.Zero, (s, p) => s + moved[p]) / points.Count;
+        return (true, $"{points.Count} points spread round a circle {Num.Distance(moved[points.First()], c) * 2000:0} mm across" + (moved.Count > points.Count ? $", {moved.Count - points.Count} mirrored" : ""));
     }
 
     /// Circle (LoopTools' Circle): the selected points spread evenly round a true circle.
     internal static void Circle(PlateStructureEditor e)
     {
-        bool mirror = e.meshEditor.Symmetry;
+        bool mirror = e.meshEditor.Symmetry, ok = false;
+        bool hasFrame = MeshSelection.TryMeshFrame(e, out var frame);
         Run(e, "Circle", mesh =>
         {
-            var v = new View(mesh);
-            var points = new HashSet<int>(v.SelectedPoints);
-            foreach (int f in v.SelectedFaces) points.UnionWith(v.Corners[f]);
-            if (points.Count < 3) return (false, "select three or more points round a loop (Alt+click an edge selects a loop)");
-
-            // Helper to get plate/face normal for a given set of points:
-            Num? NormalOf(ICollection<int> pts)
-            {
-                var matchingFaces = v.SelectedFaces.Where(f => v.Corners[f].Count(pts.Contains) >= 3).ToList();
-                if (matchingFaces.Count == 0 && v.SelectedFaces.Count > 0)
-                    matchingFaces = v.SelectedFaces.Where(f => v.Corners[f].Any(pts.Contains)).ToList();
-                if (matchingFaces.Count > 0)
-                {
-                    var sum = matchingFaces.Aggregate(Num.Zero, (s, f) => s + HoleRing.Normal(v.Corners[f].Select(p => v.Pos[p]).ToList()));
-                    if (sum.LengthSquared() > 1e-12f) return Num.Normalize(sum);
-                }
-                var plateFace = v.Corners
-                    .Where(c => c.Count(pts.Contains) >= 3)
-                    .Select(c => HoleRing.Normal(c.Select(p => v.Pos[p]).ToList()))
-                    .FirstOrDefault(n => n.LengthSquared() > 1e-12f);
-                if (plateFace.LengthSquared() > 1e-12f)
-                    return Num.Normalize(plateFace);
-                return null;
-            }
-
-            var moved = new Dictionary<int, Num>();
-            if (mirror)
-            {
-                var twins = MeshPlans.Twins(v.Pos, points, Tolerance);
-                var posSide = points.Where(p => v.Pos[p].X > Tolerance).ToList();
-                var negSide = points.Where(p => v.Pos[p].X < -Tolerance).ToList();
-
-                // Check if any selected point or edge connecting selected points crosses or lies on the centerline
-                bool edgesCrossCenter = v.Corners.Any(c =>
-                {
-                    for (int k = 0; k < c.Length; k++)
-                    {
-                        int p1 = c[k], p2 = c[(k + 1) % c.Length];
-                        if (points.Contains(p1) && points.Contains(p2))
-                        {
-                            if ((v.Pos[p1].X > Tolerance && v.Pos[p2].X < -Tolerance) ||
-                                (v.Pos[p1].X < -Tolerance && v.Pos[p2].X > Tolerance))
-                                return true;
-                        }
-                    }
-                    return false;
-                }) || v.SelectedEdges.Any(ed =>
-                    (v.Pos[ed.A].X > Tolerance && v.Pos[ed.B].X < -Tolerance) ||
-                    (v.Pos[ed.A].X < -Tolerance && v.Pos[ed.B].X > Tolerance));
-
-                bool crossesCenter = points.Any(p => Math.Abs(v.Pos[p].X) <= Tolerance) || edgesCrossCenter;
-
-                if (!crossesCenter && posSide.Count >= 3)
-                {
-                    // Positive side (or both sides selected): solve positive side, mirror to twins
-                    var movedPos = MeshPlans.Circle(v.Pos, posSide, normal: NormalOf(posSide));
-                    if (movedPos.Count == 0) return (false, "these points lie along a line: select points round a loop");
-                    foreach (var (p, at) in movedPos)
-                    {
-                        moved[p] = at;
-                        if (twins.TryGetValue(p, out int twin)) moved[twin] = Image(at);
-                    }
-                }
-                else if (!crossesCenter && negSide.Count >= 3)
-                {
-                    // Only negative side selected: solve negative side, mirror to twins
-                    var movedNeg = MeshPlans.Circle(v.Pos, negSide, normal: NormalOf(negSide));
-                    if (movedNeg.Count == 0) return (false, "these points lie along a line: select points round a loop");
-                    foreach (var (p, at) in movedNeg)
-                    {
-                        moved[p] = at;
-                        if (twins.TryGetValue(p, out int twin)) moved[twin] = Image(at);
-                    }
-                }
-                else
-                {
-                    // A single loop crossing the vehicle's centerline (e.g. turret ring on the roof, hatch on glacis):
-                    // Normal must be symmetric (nX = 0) so the circle doesn't tilt sideways across the hull.
-                    var faceNorm = NormalOf(points);
-                    Num? symNormal = faceNorm is { } n && (n.Y != 0 || n.Z != 0) ? Num.Normalize(new Num(0, n.Y, n.Z)) : null;
-                    var movedMid = MeshPlans.Circle(v.Pos, points, normal: symNormal);
-                    if (movedMid.Count == 0) return (false, "these points lie along a line: select points round a loop");
-                    foreach (var (p, at) in movedMid) moved[p] = at;
-                    var midCenter = points.Aggregate(Num.Zero, (s, p) => s + v.Pos[p]) / points.Count;
-                    midCenter.X = 0;
-                    float midRadius = points.Average(p => Num.Distance(moved[p], midCenter));
-                    foreach (var (p, twin) in twins)
-                    {
-                        if (twin == p) { moved[p] = new Num(0, moved[p].Y, moved[p].Z); continue; }
-                        if (!points.Contains(twin)) { moved[twin] = Image(moved[p]); continue; }
-                        if (p < twin) continue;
-                        var meet = (moved[p] + Image(moved[twin])) / 2;
-                        var dir = meet - midCenter;
-                        dir.X = (moved[p].X - moved[twin].X) / 2;
-                        if (dir.LengthSquared() > 1e-12f)
-                        {
-                            var proj = midCenter + midRadius * Num.Normalize(dir);
-                            moved[p] = proj;
-                            moved[twin] = Image(proj);
-                        }
-                        else
-                        {
-                            moved[p] = meet;
-                            moved[twin] = Image(meet);
-                        }
-                    }
-                }
-            }
-            else
-            {
-                var movedOnce = MeshPlans.Circle(v.Pos, points, normal: NormalOf(points));
-                if (movedOnce.Count == 0) return (false, "these points lie along a line: select points round a loop");
-                foreach (var (p, at) in movedOnce) moved[p] = at;
-            }
-            if (MeshPlans.Folds(v.Pos, v.Corners, moved) is string folds) return (false, "not done: " + folds);
-            foreach (var (p, at) in moved) v.Verts[p].position = new Vector3(at.X, at.Y, at.Z);
-            mesh.MarkDirty(MeshDirtyFlags.All);
-            var c = points.Aggregate(Num.Zero, (s, p) => s + moved[p]) / points.Count;
-            return (true, $"{points.Count} points spread round a circle {Num.Distance(moved[points.First()], c) * 2000:0} mm across" + (moved.Count > points.Count ? $", {moved.Count - points.Count} mirrored" : ""));
+            var res = ApplyCircleToMesh(mesh, mirror, hasFrame, frame);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.Circle);
     }
 
     /// Fix mirror: points nearly each other's mirror image made exactly so (and near-centre points put on the middle),
     /// so the editor's Mirror finds them again. The points left with no mirror image are selected, to show where the
     /// two sides differ.
+    internal static bool symmetrizePosToNeg = true;
+    internal static float trisToQuadsMaxAngle = 30f;
+    internal static float pokeOffsetMm;
+    internal static int relaxIterations = 5;
+    internal static float relaxStrengthPct = 60f;
+    internal static bool relaxLockBoundary = true;
+    internal static float arcBendMm = 50f;
+    internal static int arcBendDirMode;
+    static readonly string[] ArcBendDirs = { "Auto Normal", "Up (Y)", "Side (X)", "Forward (Z)" };
+    internal static string ArcBendDirLabel => ArcBendDirs[Math.Clamp(arcBendDirMode, 0, ArcBendDirs.Length - 1)];
+    internal static void StepArcBendDir(int dir) => arcBendDirMode = (arcBendDirMode + (dir >= 0 ? 1 : -1) + ArcBendDirs.Length) % ArcBendDirs.Length;
+    internal static int checkerKeep = 1, checkerSkip = 1, checkerOffset;
+
+    internal static void RunPopupTool(PlateStructureEditor e, ToolId tool)
+    {
+        bool ok = ExecuteToolNow(e, tool);
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, tool);
+    }
+
     internal static void FixMirror(PlateStructureEditor e)
     {
         float tolerance = mirrorMm / 1000;
         var keep = mirrorKeep;
+        bool ok = false;
         Run(e, "Fix mirror", mesh =>
         {
-            var v = new View(mesh);
-            var start = v.SelectedPoints.Count > 0 ? v.SelectedPoints.ToList() : Enumerable.Range(0, v.Pos.Count).ToList();
-            var (moved, unmatched) = MeshPlans.FixMirror(v.Pos, start, tolerance, keep);
-            if (MeshPlans.Folds(v.Pos, v.Corners, moved) is string folds) return (false, "not done: " + folds);
-            foreach (var (p, at) in moved) v.Verts[p].position = new Vector3(at.X, at.Y, at.Z);
-            if (unmatched.Count > 0)
-            {
-                // Show where: those points selected, nothing else.
-                var vertices = mesh.vertices;
-                for (int i = 0; i < vertices.Count; i++) vertices[i].DisableFlag(ElementFlags.Selected);
-                var edges = mesh.edges;
-                for (int i = 0; i < edges.Count; i++) edges[i].DisableFlag(ElementFlags.Selected);
-                var faces = mesh.faces;
-                for (int i = 0; i < faces.Count; i++) faces[i].DisableFlag(ElementFlags.Selected);
-                foreach (int p in unmatched) v.Verts[p].EnableFlag(ElementFlags.Selected);
-            }
-            mesh.MarkDirty(MeshDirtyFlags.All);
-            string scope = v.SelectedPoints.Count > 0 ? "selected points" : "whole shape";
-            return (true, $"{scope}: {moved.Count} points moved to match (within {mirrorMm:0.#} mm)" +
-                          (unmatched.Count == 0 ? ", every point has its mirror image" : $", {unmatched.Count} have no mirror image and are selected: the sides differ there (merged, split or filled on one side only)"));
+            var res = ApplyFixMirrorToMesh(mesh, tolerance, keep);
+            ok = res.Done;
+            return res;
         });
+        if (!dryRun && ok && ToolDragAssist.WantPopup && !ToolDragAssist.IsCommitting && !ToolDragAssist.IsAdjusting)
+            ToolDragAssist.OpenPopup(e, ToolId.FixMirror);
     }
 
     // ---------- keys (from DesignEditor.Update) ----------
@@ -965,7 +1803,15 @@ public static partial class MeshTools
         else if (Plain("extrudeNormal")) Extrude(e);
         else if (Plain("bevel")) Bevel(e);
         else if (Plain("selectFlat")) SelectFlat(e);
-        else if (Plain("proportional")) { proportional = !proportional; e.RequestRedraw(); Plugin.ModLog.LogInfo($"Proportional editing {(proportional ? "on" : "off")}"); }
+        else if (Plain("proportional"))
+        {
+            proportional = !proportional;
+            e.RequestRedraw();
+            Plugin.ModLog.LogInfo($"Proportional editing {(proportional ? "on" : "off")}");
+            DesignEditor.Instance?.Say(proportional
+                ? $"Proportional Editing ON ({radiusMm:0} mm, {proportionalFalloff}) — Nearby points follow moves. Press {Keybinds.Shown("proportional")} or click the ring tag to turn off."
+                : "Proportional Editing OFF.", 4);
+        }
         else if (Keybinds.Pressed("nextThickenEdge")) CycleThickenEdge(e);
     }
 
@@ -982,9 +1828,12 @@ public static partial class MeshTools
         e.RequestRedraw();
     });
 
-    /// Typing in a text box (a part's name): the keys are letters then, not tools.
+    /// Typing in a text box (a part's name), or typing/dragging in ToolDragAssist / Boolean / Array / Scatter / Modeling popups: keys belong to the input, not hotkeys.
     internal static bool Typing()
     {
+        if (ToolDragAssist.BlocksHotkeys || BooleanSession.BlocksHotkeys || PartPatterns.BlocksHotkeys || ScatterSession.BlocksHotkeys
+            || KnifeBisectSession.BlocksHotkeys || CadGeneratorSessions.BlocksHotkeys || FlushMountSession.BlocksHotkeys
+            || ShrinkwrapSession.BlocksHotkeys || ReferenceBlueprints.BlocksHotkeys || PartPaintStudio.BlocksHotkeys) return true;
         var go = UnityEngine.EventSystems.EventSystem.current?.currentSelectedGameObject;
         return go != null && (go.GetComponent<TMPro.TMP_InputField>()?.isFocused == true || go.GetComponent<UnityEngine.UI.InputField>()?.isFocused == true);
     }
@@ -1316,8 +2165,12 @@ public static partial class MeshTools
     static IntPtr clearanceOwner;
     static float clearanceAt = -10;
     static string? clearanceCached;
+    static (IntPtr Target, int Gen, int Undo) clearancePartsKey = (IntPtr.Zero, -1, -1);
+    static readonly List<Sprocket.Vehicles.VehicleObject> clearanceHullParts = new();
+    static readonly List<Sprocket.Vehicles.VehicleObject> clearanceTrackParts = new();
+    static (IntPtr Target, int Gen, int Undo, int YStamp) clearanceKey = (IntPtr.Zero, -1, -1, 0);
 
-    /// #3: Live ground clearance readout (lowest hull belly minus lowest track/wheel point, cached 0.5 s).
+    /// #3: Live ground clearance readout (lowest hull belly minus lowest track/wheel point, cached by scene gen/undo/Y-stamp).
     internal static string? GroundClearanceText()
     {
         var editor = DesignEditor.Instance;
@@ -1326,31 +2179,73 @@ public static partial class MeshTools
         if (clearanceOwner == target && Time.unscaledTime - clearanceAt < 0.5f) return clearanceCached;
         clearanceOwner = target;
         clearanceAt = Time.unscaledTime;
+
+        int gen = VehicleSceneCache.Generation;
+        int undo = editor?.VehicleUndoCount ?? -1;
+        if (clearancePartsKey != (target, gen, undo))
+        {
+            clearancePartsKey = (target, gen, undo);
+            clearanceHullParts.Clear();
+            clearanceTrackParts.Clear();
+            static bool UnderTurretRing(Sprocket.Vehicles.VehicleObject p)
+            {
+                var cur = p.GetComponent<Sprocket.Vehicles.VehicleTransform>()?.Parent?.VehicleObject;
+                for (int guard = 0; cur != null && guard < 32; guard++)
+                {
+                    if (cur.GUID == Conversion.RingGuid) return true;
+                    cur = cur.GetComponent<Sprocket.Vehicles.VehicleTransform>()?.Parent?.VehicleObject;
+                }
+                return false;
+            }
+            foreach (var part in editor!.AllParts())
+            {
+                if (part == null) continue;
+                bool isTrack = DesignEditor.Each(part.Components).Any(c => c?.GetIl2CppType().Namespace == "Sprocket.Vehicles.Tracks");
+                if (isTrack) { clearanceTrackParts.Add(part); continue; }
+                if (part.GUID == Conversion.CompartmentGuid && !UnderTurretRing(part))
+                    clearanceHullParts.Add(part);
+            }
+        }
+
+        var stamp = new HashCode();
+        for (int i = 0; i < clearanceHullParts.Count; i++)
+        {
+            var p = clearanceHullParts[i];
+            if (p == null) continue;
+            stamp.Add((int)MathF.Round(p.transform.position.y * 1000f));
+            stamp.Add((int)MathF.Round(p.transform.lossyScale.y * 1000f));
+        }
+        for (int i = 0; i < clearanceTrackParts.Count; i++)
+        {
+            var p = clearanceTrackParts[i];
+            if (p == null) continue;
+            stamp.Add((int)MathF.Round(p.transform.position.y * 1000f));
+            stamp.Add((int)MathF.Round(p.transform.lossyScale.y * 1000f));
+        }
+        var fullKey = (target, gen, undo, stamp.ToHashCode());
+        if (clearanceKey == fullKey) return clearanceCached;
+        clearanceKey = fullKey;
+
         float hullMinY = float.PositiveInfinity, trackMinY = float.PositiveInfinity;
         var aerials = AntennaRenderers();
-        var parts = editor!.AllParts().ToList();
-        var byPtr = parts.ToDictionary(p => p.Pointer);
-        bool UnderTurretRing(Sprocket.Vehicles.VehicleObject p)
+        for (int i = 0; i < clearanceHullParts.Count; i++)
         {
-            var cur = p.GetComponent<Sprocket.Vehicles.VehicleTransform>()?.Parent?.VehicleObject;
-            for (int guard = 0; cur != null && guard < 32; guard++)
+            var part = clearanceHullParts[i];
+            if (part == null) continue;
+            foreach (var r in VehicleSceneCache.GetRenderers(part.gameObject))
             {
-                if (cur.GUID == Conversion.RingGuid) return true;
-                cur = cur.GetComponent<Sprocket.Vehicles.VehicleTransform>()?.Parent?.VehicleObject;
+                if (r == null || aerials.Contains(r.Pointer) || !r.gameObject.activeInHierarchy || !GeometryRenderer(r) || !Drawn(r)) continue;
+                hullMinY = Math.Min(hullMinY, WorldBox(r).min.y);
             }
-            return false;
         }
-        foreach (var part in parts)
+        for (int i = 0; i < clearanceTrackParts.Count; i++)
         {
-            bool isTrack = DesignEditor.Each(part.Components).Any(c => c?.GetIl2CppType().Namespace == "Sprocket.Vehicles.Tracks");
-            bool isHull = !isTrack && part.GUID == Conversion.CompartmentGuid && !UnderTurretRing(part);
-            if (!isTrack && !isHull) continue;
-            foreach (var r in part.GetComponentsInChildren<Renderer>())
+            var part = clearanceTrackParts[i];
+            if (part == null) continue;
+            foreach (var r in VehicleSceneCache.GetRenderers(part.gameObject))
             {
-                if (aerials.Contains(r.Pointer) || !r.gameObject.activeInHierarchy || !GeometryRenderer(r) || !Drawn(r)) continue;
-                var b = WorldBox(r);
-                if (isHull) hullMinY = Math.Min(hullMinY, b.min.y);
-                if (isTrack) trackMinY = Math.Min(trackMinY, b.min.y);
+                if (r == null || aerials.Contains(r.Pointer) || !r.gameObject.activeInHierarchy || !GeometryRenderer(r) || !Drawn(r)) continue;
+                trackMinY = Math.Min(trackMinY, WorldBox(r).min.y);
             }
         }
         clearanceCached = FeedbackQolMath.TryGroundClearanceMm(hullMinY, trackMinY, out float mm)
@@ -1450,22 +2345,33 @@ public static partial class MeshTools
         return grown;
     }
 
+    static (IntPtr Target, int Gen, int Undo) antennaCacheKey = (IntPtr.Zero, -1, -1);
+    static HashSet<IntPtr> antennaCache = new();
+
     /// The antennas' renderers: a whip metres tall is left out of the vehicle's measured size (and off the drawing sheet).
     /// The game's antenna parts, and anything else standing up tall and thin (a decorative whip, or one built from an
     /// add-on): over AntennaTall high and under AntennaThin across both ways.
     internal static HashSet<IntPtr> AntennaRenderers()
     {
+        var editor = DesignEditor.Instance;
+        var target = editor?.Core?.Target?.Pointer ?? IntPtr.Zero;
+        int gen = VehicleSceneCache.Generation;
+        int undo = editor?.VehicleUndoCount ?? -1;
+        if (target != IntPtr.Zero && antennaCacheKey == (target, gen, undo))
+            return antennaCache;
         var found = new HashSet<IntPtr>();
-        foreach (var part in DesignEditor.Instance?.AllParts() ?? Enumerable.Empty<Sprocket.Vehicles.VehicleObject>())
+        foreach (var part in editor?.AllParts() ?? Enumerable.Empty<Sprocket.Vehicles.VehicleObject>())
         {
             bool antenna = DesignEditor.Each(part.Components).Any(c => c?.TryCast<Sprocket.Vehicles.RadioSystems.Antenna>() != null);
-            foreach (var r in part.GetComponentsInChildren<Renderer>())
+            foreach (var r in VehicleSceneCache.GetRenderers(part.gameObject))
             {
-                if (!GeometryRenderer(r)) continue;
+                if (r == null || !GeometryRenderer(r)) continue;
                 var size = WorldBox(r).size;
                 if (antenna || (size.y > AntennaTall && size.x < AntennaThin && size.z < AntennaThin)) found.Add(r.Pointer);
             }
         }
+        antennaCache = found;
+        antennaCacheKey = (target, gen, undo);
         return found;
     }
 
@@ -1554,6 +2460,16 @@ public static partial class MeshTools
         vehicleBoxAt = -1;
         vehicleBoxOwner = IntPtr.Zero;
         vehicleBox = default;
+        antennaCache.Clear();
+        antennaCacheKey = (IntPtr.Zero, -1, -1);
+        clearanceHullParts.Clear();
+        clearanceTrackParts.Clear();
+        clearancePartsKey = (IntPtr.Zero, -1, -1);
+        clearanceKey = (IntPtr.Zero, -1, -1, 0);
+        clearanceOwner = IntPtr.Zero;
+        clearanceAt = -10;
+        clearanceCached = null;
+        ResetPrecisionCaches();
         if (FullbrightOn) DisableFullbright(announce: false);
         if (shadowsOff) ToggleShadows();
         if (flashlight != null) UnityEngine.Object.Destroy(flashlight);
@@ -1567,6 +2483,7 @@ public static partial class MeshTools
         arrowDraws = 0;
         measuresLogged = false;
         if (!ortho) { held = null; PutCameraBack(); }
+        DesignEditor.Instance?.Say(ortho ? $"Orthographic view ON ({Keybinds.Shown("ortho")} to exit)." : "Orthographic view OFF.", 3);
         Plugin.ModLog.LogInfo($"Orthographic view {(ortho ? "on" : "off")}");
     }
 
@@ -1919,7 +2836,7 @@ public static partial class MeshTools
     // ---------- measurements (orthographic view) ----------
 
     static bool orthoMeasure = true, measuresLogged;
-    static GUIStyle? inkStyle, measureStyle;
+    static GUIStyle? measureStyle;
     static readonly Color Ink = new(1f, 0.8f, 0.15f), Shade = new(0, 0, 0, 0.7f);
     const float MeasureGap = 40; // pixels from the vehicle to its dimension lines
 
@@ -1945,26 +2862,33 @@ public static partial class MeshTools
             new Rect(left, under - 1, right - left, 2), new Rect(left - 1, under - 10, 2, 20), new Rect(right - 1, under - 10, 2, 20),
             new Rect(beside - 1, top, 2, bottom - top), new Rect(beside - 10, top - 1, 20, 2), new Rect(beside - 10, bottom - 1, 20, 2),
         };
-        inkStyle ??= new GUIStyle { normal = { background = Texture2D.whiteTexture } };
         measureStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Bold, normal = { textColor = Color.white } };
-        var was = GUI.color;
-        // All the dark edges first, then the lines over them (so where two lines meet, neither's edge crosses the other).
-        GUI.color = Shade;
-        foreach (var r in bars) GUI.Box(new Rect(r.x - 1, r.y - 1, r.width + 2, r.height + 2), "", inkStyle);
-        GUI.color = Ink;
-        foreach (var r in bars) GUI.Box(r, "", inkStyle);
-        MeasureText(new Rect((left + right) / 2 - 100, under + 10, 200, 26), $"{across:0.00} m", TextAnchor.UpperCenter);
-        MeasureText(new Rect(beside + 16, (top + bottom) / 2 - 13, 200, 26), $"{up:0.00} m", TextAnchor.MiddleLeft);
-        GUI.color = was;
+        if (Event.current?.type == EventType.Repaint && SprocketGlTheme.BeginGlPass())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                // All the dark edges first, then the lines over them (so where two lines meet, neither's edge crosses the other).
+                foreach (var r in bars) SprocketGlTheme.DrawQuad(new Rect(r.x - 1, r.y - 1, r.width + 2, r.height + 2), Shade);
+                foreach (var r in bars) SprocketGlTheme.DrawQuad(r, SprocketGlTheme.Amber);
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() =>
+        {
+            MeasureText(new Rect((left + right) / 2 - 100, under + 10, 200, 26), $"{across:0.00} m", TextAnchor.UpperCenter);
+            MeasureText(new Rect(beside + 16, (top + bottom) / 2 - 13, 200, 26), $"{up:0.00} m", TextAnchor.MiddleLeft);
+        });
     }
 
     static void MeasureText(Rect at, string text, TextAnchor anchor)
     {
         measureStyle!.alignment = anchor;
-        GUI.color = Shade;
-        GUI.Box(new Rect(at.x + 2, at.y + 2, at.width, at.height), text, measureStyle);
-        GUI.color = Ink;
-        GUI.Box(at, text, measureStyle);
+        measureStyle.normal.textColor = Shade;
+        GUI.Label(new Rect(at.x + 2, at.y + 2, at.width, at.height), text, measureStyle);
+        measureStyle.normal.textColor = SprocketGlTheme.Amber;
+        GUI.Label(at, text, measureStyle);
     }
 
     // ---------- zooming in close (small parts) ----------
@@ -2078,6 +3002,7 @@ public static partial class MeshTools
 
     static void ForgetTransformation(MeshGeometryEditOp op, bool restore)
     {
+        proportionalTransforming = false;
         if (op.transformation is { } transformation)
         {
             // Cancel may arrive directly from the controller, without another pointer update/Restore callback.
@@ -2101,6 +3026,7 @@ public static partial class MeshTools
         bool relative = Plugin.RelativeSnap?.Value == true;
         sessions[op.Pointer] = (op, null, relative);
         if (!proportional) return;
+        proportionalTransforming = true;
         var mesh = t.mesh;
         var all = new List<Vertex>();
         var pos = new List<Num>();
@@ -2209,7 +3135,7 @@ public static partial class MeshTools
 
     // Cancelled, undone, redone: the followers go back, or forward again, with the moved points.
     [HarmonyPostfix, HarmonyPatch(typeof(MeshTransformation), nameof(MeshTransformation.Restore))]
-    static void Cancelled(Transformation op) => Ui.Guard("Proportional editing", () => Put(SessionOf(op.Pointer), false));
+    static void Cancelled(Transformation op) => Ui.Guard("Proportional editing", () => { proportionalTransforming = false; Put(SessionOf(op.Pointer), false); });
     [HarmonyPostfix, HarmonyPatch(typeof(MeshGeometryEditOp), nameof(MeshGeometryEditOp.Revert))]
     static void Undone(MeshGeometryEditOp __instance) => Ui.Guard("Proportional editing", () => Put(SessionOf(__instance.transformation?.Pointer ?? IntPtr.Zero), false));
     [HarmonyPostfix, HarmonyPatch(typeof(MeshGeometryEditOp), nameof(MeshGeometryEditOp.Execute))]
@@ -2217,115 +3143,329 @@ public static partial class MeshTools
 
     // ---------- panel ----------
 
-    internal static void Draw(PlateStructureEditor __instance, Panel layout) => Ui.Inspector("Mesh tools", layout, () =>
+    internal static void Draw(PlateStructureEditor __instance, Panel layout) =>
+        DrawForMode(__instance, layout, MeshEditType.None, showAll: true);
+
+    internal static void DrawForMode(PlateStructureEditor __instance, Panel layout, MeshEditType selectType, bool showAll) => Ui.Inspector("Mesh tools", layout, () =>
     {
         var ui = Ui.Drawer(layout);
         if (ui == null || __instance.TryCast<FreeformPlateStructureEditor>() == null) return;
-        Ui.Section(layout, "Mesh tools");
-        ui.InfoField("Choose Points, Edges or Faces before selecting.\nMesh edits follow Mirror; Ctrl+Z undoes a step.", 2);
-        DrawPrecision(__instance, layout, ui);
-        Ui.Section(layout, "Shape editing");
-        var flattenTip = new Tip("Flatten", "Select three or more points or a face, then choose a mode. Level and axis modes also work with two points. Best-fit makes one flat plane; level makes one height. Sideways keeps one X position; lengthways keeps one Z position. Click the mode to change it. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Button("Flatten (P)", Ui.Callback(() => Flatten(__instance)), flattenTip);
-        ui.Button(FlattenNames[(int)flattenMode], Ui.Callback(() => { flattenMode = (MeshPlans.FlattenMode)(((int)flattenMode + 1) % FlattenNames.Length); __instance.RequestRedraw(); }), flattenTip);
-        var insetTip = new Tip("Inset", "In Faces mode, select faces and choose a width in millimetres. Inset adds a smaller inner face with a border around it. Adjacent selected faces inset together. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Slider("Inset width (mm)", insetMm, 1, 500, Ui.FloatCallback(v => insetMm = MathF.Round(v)));
-        ui.Button("Inset (I)", Ui.Callback(() => Inset(__instance)), insetTip);
-        var extrudeTip = new Tip("Extrude along normal", "In Faces mode, select faces and choose a distance in millimetres. The faces move out along their own normal (a negative distance pushes them in), with side faces back to where they were; joined faces move together. The moved faces stay selected. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Slider("Extrude (mm)", extrudeMm, -1000, 1000, Ui.FloatCallback(v => extrudeMm = MathF.Round(v)));
-        string extrudeKey = Keybinds.Shown("extrudeNormal");
-        ui.Button(extrudeKey == "(none)" ? "Extrude along normal" : $"Extrude along normal ({extrudeKey})", Ui.Callback(() => Extrude(__instance)), extrudeTip);
+        bool isVertex = showAll || selectType == MeshEditType.Vertex;
+        bool isEdge = showAll || selectType == MeshEditType.Edge;
+        bool isFace = showAll || selectType == MeshEditType.Face;
+        bool isCorners = showAll || selectType == MeshEditType.None;
 
-        Ui.Section(layout, "Edge rounding");
-        ui.InfoField("Edges mode: select edges to round.\nMirror applies; Ctrl+Z undoes the whole edit.", 2);
-        var bevelTip = new Tip("Bevel", "In Edges mode, select edges with a face on each side. Width is the distance cut back on each side, in millimetres. Bevel adds one flat strip across each corner. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Slider("Bevel width (mm)", bevelMm, 1, 500, Ui.FloatCallback(v => bevelMm = MathF.Round(v)));
-        ui.Button("Bevel (V)", Ui.Callback(() => Bevel(__instance)), bevelTip);
-        var smoothTip = new Tip("Smooth Edge", "In Edges mode, select edges with a face on each side. Smooth (mm) sets the distance cut back on each side. More segments make the curve smoother. The width must fit the adjoining faces; a rejected round leaves the shape unchanged. This rounds corners rather than inflating a flat shell into a sphere. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Slider("Smooth (mm)", smoothMm, 1, 500, Ui.FloatCallback(v => smoothMm = MathF.Round(v)));
-        ui.Slider("Smooth segments", smoothSegments, 2, 16, Ui.FloatCallback(v => smoothSegments = Math.Clamp((int)MathF.Round(v), 2, 16)));
-        ui.Button("Smooth Edge", Ui.Callback(() => SmoothEdge(__instance)), smoothTip);
-        var filletTip = new Tip("Fillet", "In Edges mode, select edges between flat faces. Three touching edges also round their shared convex corner. Radius is the size of the circular curve, in millimetres; more segments make it smoother. Rounded surfaces shade smoothly while other hard edges stay sharp. Reduce the radius if it cannot fit. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Slider("Radius (mm)", filletRadiusMm, 1, 500, Ui.FloatCallback(v => filletRadiusMm = MathF.Round(v)));
-        ui.Slider("Fillet segments", filletSegments, 2, 16, Ui.FloatCallback(v => filletSegments = Math.Clamp((int)MathF.Round(v), 2, 16)));
-        ui.ToggleField("Auto controls", filletAutoControls, Ui.BoolCallback(v => { filletAutoControls = v; __instance.RequestRedraw(); }),
-            "Add support edge loops on the flat and rounded sides of a fillet, helping the shape hold its borders during subdivision. Spacing is the distance from the border in millimetres; smaller values keep it tighter. Curved loops tighten as needed to fit the segments. Reduce spacing if loops cannot fit. Turn off for simpler topology. Mirror applies; Ctrl+Z undoes the whole edit.");
-        if (filletAutoControls)
-            ui.Slider("Spacing (mm)", filletControlMm, .1f, 20, Ui.FloatCallback(v => filletControlMm = MathF.Round(v * 10) / 10));
-        ui.Button("Fillet", Ui.Callback(() => Fillet(__instance)), filletTip);
-        Ui.Section(layout, "Subdivision");
-        ui.InfoField("Loop cut: select an edge.\nSplit faces: use Faces mode and select faces.", 2);
-        var loopTip = new Tip("Loop cut", "In Edges mode, select an edge. Loop cut runs through adjoining four-sided faces and adds one cut halfway across them. It stops at an open border or a triangle. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Button("Loop cut (T)", Ui.Callback(() => LoopCut(__instance)), loopTip);
-        ui.Slider("Loop cuts", loopCuts, 1, 16, Ui.FloatCallback(v => loopCuts = Math.Clamp((int)MathF.Round(v), 1, 16)));
-        ui.Slider("Loop offset (%)", loopOffset, 1, 99, Ui.FloatCallback(v => loopOffset = Math.Clamp(v, 1, 99)));
-        if (SlideAssist.Available)
-            ui.ToggleField("Slide after cut", Plugin.SlideAfterCut?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.SlideAfterCut != null) Plugin.SlideAfterCut.Value = v; }),
-                "With one cut, the new loop goes straight into the game's edge slide: place it with the mouse or type an amount in percent; right-click keeps it where it was cut.");
-        var splitTip = new Tip("Split faces", "In Faces mode, select the faces to divide. Sections sets how many equal strips to create. Direction A/B changes the cut direction on four-sided faces. The strips stay inside the selected faces; neighbouring borders stay joined using triangles and quads. Turn Mirror off to affect only one side; Ctrl+Z undoes the edit.");
-        ui.Slider("Split sections", splitSections, 2, 16, Ui.FloatCallback(v => splitSections = Math.Clamp((int)MathF.Round(v), 2, 16)));
-        ui.Button(splitOtherDirection ? "Split direction: B" : "Split direction: A", Ui.Callback(() => { splitOtherDirection = !splitOtherDirection; __instance.RequestRedraw(); }), splitTip);
-        ui.Button("Split selected faces", Ui.Callback(() => SplitEdges(__instance)), splitTip);
-        var betweenTip = new Tip("Select between splits", "Selects all faces created inside the latest split on this structure. Split faces first. If that split was undone or its faces changed, redo it or split again before using this button.");
-        ui.Button("Select between splits", Ui.Callback(() => SelectBetweenSplits(__instance)), betweenTip);
-
-        Ui.Section(layout, "Selection and movement");
-        ui.ToggleField("Predict moves", Plugin.PredictiveBuild?.Value ?? false,
-            Ui.BoolCallback(v => { if (Plugin.PredictiveBuild != null) Plugin.PredictiveBuild.Value = v; __instance.RequestRedraw(); }),
-            $"Advanced predictive mode: previews nearby movement targets. Hold {Keybinds.Shown("applyPrediction")} to apply the shown target during a move. Settings > Mod Options > Build assist changes the range and targets.");
-        ui.InfoField("Select linked flat starts from a selected face.\nProportional editing also moves nearby points.", 2);
-        var flatTip = new Tip("Select linked flat", "In Faces mode, select a starting face. Adds connected faces within the angle below. A smaller angle follows flatter surfaces; a larger angle also follows gentle bends. Mirror applies.");
-        ui.Slider("Flat angle (°)", flatAngle, 0.5f, 30, Ui.FloatCallback(v => flatAngle = MathF.Round(v * 2) / 2));
-        ui.Button("Select linked flat (U)", Ui.Callback(() => SelectFlat(__instance)), flatTip);
-        // Labels fit the game's label column (about 14 characters); the tooltip says the rest.
-        ui.ToggleField("Proportional", proportional, Ui.BoolCallback(v => proportional = v),
-            $"Proportional editing ({Keybinds.Shown("proportional")}): when moving, scaling or rotating selected points, nearby points follow. Influence fades to zero at the radius below. Mirror applies; Ctrl+Z undoes the move.");
-        ui.Slider("Radius (mm)", radiusMm, 10, 5000, Ui.FloatCallback(v => radiusMm = MathF.Round(v)));
-        ui.ToggleField("0.5 mm grid", halfGrid, Ui.BoolCallback(v =>
+        if (showAll)
         {
-            halfGrid = v;
-            if (!v) RestoreHalfGrid();
-        }), "Hold the snap key (normally Ctrl) while moving to snap to a 0.5 mm grid.");
-        ui.ToggleField("Relative snap", Plugin.RelativeSnap?.Value ?? false, Ui.BoolCallback(v => { if (Plugin.RelativeSnap != null) Plugin.RelativeSnap.Value = v; }),
-            "Snapping a move (snap key, normally Ctrl) moves the selection in whole grid steps from where it started, instead of putting each point on the grid. A shape whose points are off the grid (made on a finer grid, typed in, scaled) keeps its shape.");
-        ui.InfoField("Rotation snap: 0 uses the game's setting.", 1);
-        ui.Slider("Rotation snap (°)", Plugin.RotationSnap?.Value ?? 0, 0, 90, Ui.FloatCallback(v =>
+            Ui.Section(layout, "Mesh tools");
+            ui.InfoField("Choose Points, Edges or Faces before selecting.\nMesh edits follow Mirror; Ctrl+Z undoes a step.", 2);
+        }
+        if (isVertex || isEdge || isFace)
         {
-            if (Plugin.RotationSnap != null) Plugin.RotationSnap.Value = MathF.Round(v * 4) / 4; // quarter degrees: 3.75° is a 96-sided circle
-        }));
+            DrawPrecision(__instance, layout, ui);
+            Ui.Section(layout, "3D Modeling & Selection");
+            ui.Button($"Gizmo: {TransformOrientation.CurrentLabel} ({Keybinds.Shown("gizmoSpace")})", Ui.Callback(TransformOrientation.CycleSpace),
+                new Tip("Transform Gizmo Orientation", "Cycle custom transform orientation: Global, Local (part), Normal/Edge, or Stored Reference. Double-tap X·X, Y·Y, or Z·Z mid-drag to flip Global <-> Local/Normal."));
+            ui.Button($"Knife cut ({Keybinds.Shown("knife")})", Ui.Callback(() => KnifeBisectSession.StartKnife(__instance)),
+                new Tip("Interactive Knife", "Click points across faces to slice clean quads & tris (Ctrl: midpoint snap, Shift: 45° angle lock, Enter: cut)."));
+            ui.Button("Bisect plane cut", Ui.Callback(() => KnifeBisectSession.StartBisect(__instance)),
+                new Tip("Bisect Plane Cut", "Drag a 2D line across the viewport to slice the mesh with an adjustable plane and optional cap."));
+            if (isEdge)
+            {
+                ui.Button("Tube / Pipe...", Ui.Callback(() => CadGeneratorSessions.StartTube(__instance)),
+                    new Tip("Edge-Path to Tube / Pipe", "Sweep a mitered/filleted pipe along selected edges (as a lightweight New Add-on or In This Mesh)."));
+                ui.Button("3D Weld Bead...", Ui.Callback(() => CadGeneratorSessions.StartWeldBead(__instance)),
+                    new Tip("3D RHA Weld Bead", "Generate a Stacked-Dime, Smooth Convex, or Concave Torch weld bead along selected edges."));
+                ui.Button("LoopTools: Space", Ui.Callback(() => LoopAndSelectTools.RunSpace(__instance)),
+                    new Tip("LoopTools Space", "Redistribute interior vertices of selected edge chains to uniform 3D arc-length spacing."));
+                ui.Button("LoopTools: Arc Bend", Ui.Callback(() => RunPopupTool(__instance, ToolId.ArcBend)),
+                    new Tip("LoopTools Arc Bend", "Bend selected edge chain(s) along a smooth parabolic arch."));
+                ui.Button("Select Edge Ring", Ui.Callback(() => LoopAndSelectTools.RunEdgeRing(__instance)),
+                    new Tip("Select Edge Ring", "Walk opposite edges across quads from the selected edge(s)."));
+            }
+            if (isFace)
+            {
+                ui.Button("Shell / Spaced Plate...", Ui.Callback(() => CadGeneratorSessions.StartShell(__instance)),
+                    new Tip("Shell / Offset Spaced Armour", "Extract a conformal spaced-armour plate or Shrink/Fatten selected faces."));
+                ui.Button("Poke Face", Ui.Callback(() => RunPopupTool(__instance, ToolId.PokeFace)),
+                    new Tip("Poke Face", "Split selected faces into triangles meeting at a displaced center apex."));
+                ui.Button("Tris to Quads", Ui.Callback(() => RunPopupTool(__instance, ToolId.TrisToQuads)),
+                    new Tip("Tris to Quads", "Pair adjacent coplanar triangles into clean convex quads."));
+                ui.Button("Region → Boundary Loop", Ui.Callback(() => LoopAndSelectTools.RunBoundaryLoop(__instance)),
+                    new Tip("Boundary Loop", "Convert selected faces into their outer boundary edge loop."));
+            }
+            if (isVertex || isEdge)
+            {
+                ui.Button("Spin / Lathe...", Ui.Callback(() => RunPopupTool(__instance, ToolId.SpinLathe)),
+                    new Tip("Spin / Lathe", "Revolve selected profile edges or points around an axis (15°–360°)."));
+            }
+            ui.Button("LoopTools: Relax", Ui.Callback(() => RunPopupTool(__instance, ToolId.Relax)),
+                new Tip("LoopTools Relax", "Volume-preserving Taubin smoothing for selected vertices, edges, or faces."));
+            ui.Button("Shortest Path", Ui.Callback(() => LoopAndSelectTools.RunShortestPath(__instance)),
+                new Tip("Shortest Path", "Select the shortest edge or face path between 2 selected vertices, edges, or faces."));
+            ui.Button("Checker / Louvre Select", Ui.Callback(() => RunPopupTool(__instance, ToolId.CheckerSelect)),
+                new Tip("Checker / Louvre Select", "Select a repeating Keep N / Skip M pattern along selected strips or chains."));
+            ui.Button("Grow Selection", Ui.Callback(() => LoopAndSelectTools.RunGrow(__instance)),
+                new Tip("Grow Selection", "Expand vertex selection by 1 topological ring."));
+            ui.Button("Shrink Selection", Ui.Callback(() => LoopAndSelectTools.RunShrink(__instance)),
+                new Tip("Shrink Selection", "Shrink vertex selection by 1 boundary ring."));
+            ui.Button("Shrinkwrap...", Ui.Callback(() => ShrinkwrapSession.Start(__instance)),
+                new Tip("Shrinkwrap / Surface Project", "Project selected vertices (or whole part) onto nearby vehicle plates with Z-fighting guard."));
+            ui.Button("Symmetrize (+X ↔ -X)", Ui.Callback(() => RunPopupTool(__instance, ToolId.Symmetrize)),
+                new Tip("Symmetrize Mesh", "Slice cleanly at X = 0 and mirror one half onto the other, welding centerline vertices."));
+        }
 
-        Ui.Section(layout, "Bridge and circle");
-        ui.InfoField("Bridge: select two open edge chains in Edges mode.\nCircle: select points around a loop.", 2);
-        var bridgeTip = new Tip("Bridge", "In Edges mode, select two open edge chains or two loops with the same number of points. Bridge joins them with faces. Cuts adds rows between the chains. Smoothness 0 gives a straight join; 100 follows the adjoining surfaces into a curve. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Slider("Bridge cuts", bridgeCuts, 0, 32, Ui.FloatCallback(v => bridgeCuts = (int)Math.Round(v)));
-        ui.Slider("Smoothness (%)", bridgeSmooth, 0, 200, Ui.FloatCallback(v => bridgeSmooth = MathF.Round(v)));
-        ui.Button("Bridge selected edges", Ui.Callback(() => Bridge(__instance)), bridgeTip);
-        var circleTip = new Tip("Circle", "In Points mode, select at least three points around a loop. Circle spaces them evenly on a flat circle around their centre. To make a smoother circle, add more points with Loop cut first. Mirror applies; Ctrl+Z undoes the edit.");
-        ui.Button("Circle selected points", Ui.Callback(() => Circle(__instance)), circleTip);
+        if (isVertex || isFace)
+        {
+            Ui.Section(layout, "Shape editing");
+            if (isVertex || showAll)
+            {
+                var flattenTip = new Tip("Flatten", "Select three or more points or a face, then choose a mode. Level and axis modes also work with two points. Best-fit makes one flat plane; level makes one height. Sideways keeps one X position; lengthways keeps one Z position. Click the mode to change it. Mirror applies; Ctrl+Z undoes the edit.");
+                ui.Button("Flatten (P)", Ui.Callback(() => Flatten(__instance)), flattenTip);
+                ui.Button(FlattenNames[(int)flattenMode], Ui.Callback(() => { CycleFlattenMode(); __instance.RequestRedraw(); }), flattenTip);
+            }
+            if (isFace)
+            {
+                var insetTip = new Tip("Inset", "In Faces mode, select faces and choose a width in millimetres. Inset adds a smaller inner face with a border around it. Adjacent selected faces inset together. Mirror applies; Ctrl+Z undoes the edit.");
+                ui.Slider("Inset width (mm)", insetMm, 1, 500, Ui.FloatCallback(v => insetMm = MathF.Round(v)));
+                ui.Button("Inset (I)", Ui.Callback(() => Inset(__instance)), insetTip);
+                var extrudeTip = new Tip("Extrude along normal", "In Faces mode, select faces and choose a distance in millimetres. The faces move out along their own normal (a negative distance pushes them in), with side faces back to where they were; joined faces move together. The moved faces stay selected. Mirror applies; Ctrl+Z undoes the edit.");
+                ui.Slider("Extrude (mm)", extrudeMm, -1000, 1000, Ui.FloatCallback(v => extrudeMm = MathF.Round(v)));
+                string extrudeKey = Keybinds.Shown("extrudeNormal");
+                ui.Button(extrudeKey == "(none)" ? "Extrude along normal" : $"Extrude along normal ({extrudeKey})", Ui.Callback(() => Extrude(__instance)), extrudeTip);
+            }
+        }
 
-        Ui.Section(layout, "Corners");
-        ui.InfoField("Smart corners picks how each Auto corner\nthickens, to meet the plates round it.", 2);
-        var cornersTip = new Tip("Smart corners", "For every corner left on Auto (selected faces, or the whole shape if none are selected), tries the game's own " +
-            "thickening ways: straight in, along the point, along an edge. It keeps the one whose inside corner lands nearest where this plate's inside " +
-            "meets its neighbours': no plates poking through, no gaps at joints, no spikes at sharp corners. Corners set on purpose are left alone. " +
-            "Saved with the design, so everyone sees the same plates. Mirror applies; Ctrl+Z undoes it.");
-        ui.Button("Smart corners", Ui.Callback(() => SmartCornersTool(__instance)), cornersTip);
+        if (isEdge)
+        {
+            Ui.Section(layout, "Edge rounding");
+            ui.Slider("Sharp angle (°)", sharpCreaseDeg, 5f, 120f, Ui.FloatCallback(v => sharpCreaseDeg = MathF.Round(v)));
+            ui.Button("Select sharp edges", Ui.Callback(() => SelectSharpCreases(__instance, sharpCreaseDeg)),
+                new Tip("Select sharp edges", "Selects all crease edges whose dihedral angle meets or exceeds Sharp angle (°). Scoped to current selection if any; Mirror applies."));
 
-        Ui.Section(layout, "Mirror fixes");
-        ui.InfoField("Fix mirror aligns nearly matching points.\nPoints with no matching partner are selected.", 2);
-        var fixTip = new Tip("Fix mirror", "Points nearly each other's mirror image (within the distance below) are made exactly so, and points " +
-            "that near the middle go onto it, so the editor's Mirror moves them together again. Selected points only, or the whole shape if none are selected. " +
-            "Points left with no mirror image are selected afterwards: the two sides differ there (merged, split or filled on one side only).");
-        ui.Slider("Pair gap (mm)", mirrorMm, 0.5f, 50, Ui.FloatCallback(v => mirrorMm = MathF.Round(v * 2) / 2));
-        ui.Button(KeepNames[(int)mirrorKeep], Ui.Callback(() => { mirrorKeep = (MeshPlans.MirrorKeep)(((int)mirrorKeep + 1) % KeepNames.Length); __instance.RequestRedraw(); }), fixTip);
-        ui.Button("Fix mirror", Ui.Callback(() => FixMirror(__instance)), fixTip);
-        ui.ToggleField("Mirror merges", Plugin.MirrorMerge?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.MirrorMerge != null) Plugin.MirrorMerge.Value = v; }),
-            "With Mirror on, the game's Merge (M) merges the mirrored points on the other side too, in the same step (Ctrl+Z undoes both).");
-        ui.ToggleField("Mirror splits", Plugin.MirrorSplit?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.MirrorSplit != null) Plugin.MirrorSplit.Value = v; }),
-            "With Mirror on, the game's Split cuts the mirrored edge on the other side too, in the same step (Ctrl+Z undoes both). Off: it cuts one side only, as the game does.");
+            int rMode = Math.Clamp(edgeRoundingMode, 0, 2);
+            string rModeLabel = rMode switch
+            {
+                1 => "Mode: Smooth Bevel",
+                2 => "Mode: True Fillet",
+                _ => "Mode: Chamfer (Bevel)",
+            };
+            ui.Button(rModeLabel, Ui.Callback(() => { edgeRoundingMode = (rMode + 1) % 3; __instance.RequestRedraw(); }),
+                new Tip("Edge rounding mode", "Cycle between Chamfer (Bevel), Smooth Bevel (profiled curve), and True Fillet (circular radius with optional control loops)."));
+
+            var bevelTip = new Tip("Bevel", "In Edges mode, select edges to chamfer or bevel. Width is the setback in millimetres (drag or type up to 2000 mm). Mirror applies; Ctrl+Z undoes.");
+            var smoothTip = new Tip("Smooth Edge", "In Edges mode, select edges to round with a custom profile (0% concave cove, 50% circular arc, 100% superellipse cast bulge). Mirror applies; Ctrl+Z undoes.");
+            var filletTip = new Tip("Fillet", "In Edges mode, select edges between flat or mildly warped faces for a true circular radius fillet (auto-falls back to Smooth Bevel on curved shells). Mirror applies; Ctrl+Z undoes.");
+
+            if (rMode == 0)
+            {
+                ui.Slider("Width (mm)", bevelMm, 1f, 1000f, Ui.FloatCallback(v => bevelMm = MathF.Round(v)));
+                ui.Slider("Segments", bevelSegments, 1, 16, Ui.FloatCallback(v => { bevelSegments = Math.Clamp((int)MathF.Round(v), 1, 16); __instance.RequestRedraw(); }));
+                if (bevelSegments >= 2)
+                    ui.Slider("Profile (%)", edgeProfilePct, 0f, 100f, Ui.FloatCallback(v => edgeProfilePct = MathF.Round(v)));
+                ui.ToggleField("Clamp overlap", edgeClampOverlap, Ui.BoolCallback(v => edgeClampOverlap = v),
+                    "Automatically clamp width/radius to the largest legal size that fits adjacent faces instead of failing.");
+                ui.Button("Bevel (V)", Ui.Callback(() => Bevel(__instance)), bevelTip);
+                ui.Button("Quick: Smooth Edge", Ui.Callback(() => SmoothEdge(__instance)), smoothTip);
+                ui.Button("Quick: True Fillet", Ui.Callback(() => Fillet(__instance)), filletTip);
+            }
+            else if (rMode == 1)
+            {
+                ui.Slider("Width (mm)", smoothMm, 1f, 1000f, Ui.FloatCallback(v => smoothMm = MathF.Round(v)));
+                ui.Slider("Segments", smoothSegments, 2, 16, Ui.FloatCallback(v => smoothSegments = Math.Clamp((int)MathF.Round(v), 2, 16)));
+                ui.Slider("Profile (%)", edgeProfilePct, 0f, 100f, Ui.FloatCallback(v => edgeProfilePct = MathF.Round(v)));
+                ui.ToggleField("Clamp overlap", edgeClampOverlap, Ui.BoolCallback(v => edgeClampOverlap = v),
+                    "Automatically clamp width/radius to the largest legal size that fits adjacent faces instead of failing.");
+                ui.Button("Smooth Edge", Ui.Callback(() => SmoothEdge(__instance)), smoothTip);
+                ui.Button("Quick: Bevel (V)", Ui.Callback(() => Bevel(__instance)), bevelTip);
+                ui.Button("Quick: True Fillet", Ui.Callback(() => Fillet(__instance)), filletTip);
+            }
+            else
+            {
+                ui.Slider("Radius (mm)", filletRadiusMm, 1f, 1000f, Ui.FloatCallback(v => filletRadiusMm = MathF.Round(v)));
+                ui.Slider("Segments", filletSegments, 2, 16, Ui.FloatCallback(v => filletSegments = Math.Clamp((int)MathF.Round(v), 2, 16)));
+                ui.ToggleField("Clamp overlap", edgeClampOverlap, Ui.BoolCallback(v => edgeClampOverlap = v),
+                    "Automatically clamp radius to the largest legal size that fits adjacent faces instead of failing.");
+                ui.ToggleField("Auto controls", filletAutoControls, Ui.BoolCallback(v => { filletAutoControls = v; __instance.RequestRedraw(); }),
+                    "Add support edge loops on the flat and rounded sides of a fillet to hold borders cleanly.");
+                if (filletAutoControls)
+                    ui.Slider("Spacing (mm)", filletControlMm, .1f, 20f, Ui.FloatCallback(v => filletControlMm = MathF.Round(v * 10f) / 10f));
+                ui.Button("Fillet", Ui.Callback(() => Fillet(__instance)), filletTip);
+                ui.Button("Quick: Bevel (V)", Ui.Callback(() => Bevel(__instance)), bevelTip);
+                ui.Button("Quick: Smooth Edge", Ui.Callback(() => SmoothEdge(__instance)), smoothTip);
+            }
+        }
+
+        if (isEdge || isFace)
+        {
+            Ui.Section(layout, "Subdivision");
+            if (isEdge)
+            {
+                var loopTip = new Tip("Loop cut", "In Edges mode, select an edge. Loop cut runs through adjoining four-sided faces and adds one cut halfway across them. It stops at an open border or a triangle. Mirror applies; Ctrl+Z undoes the edit.");
+                ui.Button("Loop cut (T)", Ui.Callback(() => LoopCut(__instance)), loopTip);
+                ui.Slider("Loop cuts", loopCuts, 1, 16, Ui.FloatCallback(v => loopCuts = Math.Clamp((int)MathF.Round(v), 1, 16)));
+                ui.Slider("Loop offset (%)", loopOffset, 1, 99, Ui.FloatCallback(v => loopOffset = Math.Clamp(v, 1, 99)));
+                if (SlideAssist.Available)
+                    ui.ToggleField("Slide after cut", Plugin.SlideAfterCut?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.SlideAfterCut != null) Plugin.SlideAfterCut.Value = v; }),
+                        "With one cut, the new loop goes straight into the game's edge slide: place it with the mouse or type an amount in percent; right-click keeps it where it was cut.");
+            }
+            if (isFace)
+            {
+                var splitTip = new Tip("Split faces", "In Faces mode, select the faces to divide. Sections sets how many equal strips to create. Direction A/B changes the cut direction on four-sided faces. The strips stay inside the selected faces; neighbouring borders stay joined using triangles and quads. Turn Mirror off to affect only one side; Ctrl+Z undoes the edit.");
+                ui.Slider("Split sections", splitSections, 2, 16, Ui.FloatCallback(v => splitSections = Math.Clamp((int)MathF.Round(v), 2, 16)));
+                ui.Button(splitOtherDirection ? "Split direction: B" : "Split direction: A", Ui.Callback(() => { splitOtherDirection = !splitOtherDirection; __instance.RequestRedraw(); }), splitTip);
+                ui.Button("Split selected faces", Ui.Callback(() => SplitEdges(__instance)), splitTip);
+                var betweenTip = new Tip("Select between splits", "Selects all faces created inside the latest split on this structure. Split faces first. If that split was undone or its faces changed, redo it or split again before using this button.");
+                ui.Button("Select between splits", Ui.Callback(() => SelectBetweenSplits(__instance)), betweenTip);
+            }
+        }
+
+        if (isVertex || isFace || (proportional && isEdge))
+        {
+            Ui.Section(layout, "Selection and movement");
+            if (isFace)
+            {
+                var flatTip = new Tip("Select linked flat", "In Faces mode, select a starting face. Adds connected faces within the angle below. A smaller angle follows flatter surfaces; a larger angle also follows gentle bends. Mirror applies.");
+                ui.Slider("Flat angle (°)", flatAngle, 0.5f, 30, Ui.FloatCallback(v => flatAngle = MathF.Round(v * 2) / 2));
+                ui.Button("Select linked flat (U)", Ui.Callback(() => SelectFlat(__instance)), flatTip);
+            }
+            if (isVertex || proportional)
+            {
+                ui.ToggleField("Proportional", proportional, Ui.BoolCallback(v =>
+                {
+                    proportional = v;
+                    __instance.RequestRedraw();
+                    DesignEditor.Instance?.Say(v ? $"Proportional Editing ON ({radiusMm:0} mm, {proportionalFalloff})." : "Proportional Editing OFF.", 3);
+                }), $"Proportional editing ({Keybinds.Shown("proportional")}): when moving, scaling or rotating selected points, nearby points follow. Influence fades to zero at the radius below. Mirror applies; Ctrl+Z undoes the move.");
+                ui.Slider("Radius (mm)", radiusMm, 10, 5000, Ui.FloatCallback(v => ProportionalRadiusMm = MathF.Round(v)));
+            }
+            if (isVertex)
+            {
+                ui.ToggleField("Predict moves", Plugin.PredictiveBuild?.Value ?? false,
+                    Ui.BoolCallback(v => { if (Plugin.PredictiveBuild != null) Plugin.PredictiveBuild.Value = v; __instance.RequestRedraw(); }),
+                    $"Advanced predictive mode: previews nearby movement targets. Hold {Keybinds.Shown("applyPrediction")} to apply the shown target during a move. Settings > Mod Options > Build assist changes the range and targets.");
+                ui.ToggleField("0.5 mm grid", halfGrid, Ui.BoolCallback(v =>
+                {
+                    halfGrid = v;
+                    if (!v) RestoreHalfGrid();
+                }), "Hold the snap key (normally Ctrl) while moving to snap to a 0.5 mm grid.");
+                ui.ToggleField("Relative snap", Plugin.RelativeSnap?.Value ?? false, Ui.BoolCallback(v => { if (Plugin.RelativeSnap != null) Plugin.RelativeSnap.Value = v; }),
+                    "Snapping a move (snap key, normally Ctrl) moves the selection in whole grid steps from where it started, instead of putting each point on the grid. A shape whose points are off the grid (made on a finer grid, typed in, scaled) keeps its shape.");
+                ui.InfoField("Rotation snap: 0 uses the game's setting.", 1);
+                ui.Slider("Rotation snap (°)", Plugin.RotationSnap?.Value ?? 0, 0, 90, Ui.FloatCallback(v =>
+                {
+                    if (Plugin.RotationSnap != null) Plugin.RotationSnap.Value = MathF.Round(v * 4) / 4; // quarter degrees: 3.75° is a 96-sided circle
+                }));
+            }
+        }
+
+        if (isVertex || isEdge || isFace)
+        {
+            Ui.Section(layout, isVertex && !isEdge && !isFace ? "Circle" : "Bridge and circle");
+            if (isEdge || isFace)
+            {
+                string? readyHint = BridgeSelectionHint(__instance, selectType);
+                ui.InfoField(readyHint ?? "Bridge / Loft: select 2+ edge chains (equal or unequal),\n2+ faces (tunnel/strut), or 1 closed loop (Grid Fill).", readyHint != null ? 1 : 2);
+                var bridgeTip = new Tip("Bridge", "Edges mode: bridges 2 chains (equal or unequal vertex counts), lofts 3+ ribs, welds loops in Merge mode, or Grid Fills 1 closed loop. Faces mode: bridges 2+ face islands (punches tunnels through shells or builds solid struts). Mirror applies; Ctrl+Z undoes.");
+                ui.Button(BridgeModeNames[(int)bridgeMode], Ui.Callback(() => { CycleBridgeMode(); __instance.RequestRedraw(); }), bridgeTip);
+                if (bridgeMode == BridgeMode.Weld)
+                {
+                    ui.Slider("Merge pos (%)", bridgeMergeFactor * 100f, 0, 100, Ui.FloatCallback(v => bridgeMergeFactor = Math.Clamp(MathF.Round(v) / 100f, 0f, 1f)));
+                }
+                else if (bridgeMode == BridgeMode.CanvasBoot)
+                {
+                    ui.Slider("Bridge cuts", bridgeCuts, 2, 32, Ui.FloatCallback(v => bridgeCuts = Math.Clamp((int)Math.Round(v), 2, 32)));
+                    ui.Slider("Boot slack (%)", bridgeBootSlack, 100, 140, Ui.FloatCallback(v => bridgeBootSlack = Math.Clamp(MathF.Round(v), 100f, 140f)));
+                    ui.Slider("Boot pleats", bridgeBootPleats, 0, 10, Ui.FloatCallback(v => bridgeBootPleats = Math.Clamp((int)Math.Round(v), 0, 10)));
+                    ui.ToggleField("Smooth shade", bridgeSmoothShade, Ui.BoolCallback(v => bridgeSmoothShade = v),
+                        "On: smooth shading across interior bridge rungs. Off: crisp faceted edges.");
+                }
+                else
+                {
+                    ui.Slider("Bridge cuts", bridgeCuts, 0, 32, Ui.FloatCallback(v => bridgeCuts = (int)Math.Round(v)));
+                    if (bridgeMode != BridgeMode.Linear)
+                    {
+                        ui.Slider("Smoothness (%)", bridgeSmooth, 0, 200, Ui.FloatCallback(v => bridgeSmooth = MathF.Round(v)));
+                        ui.Slider("Start angle (°)", bridgeStartAngle, -90, 90, Ui.FloatCallback(v => bridgeStartAngle = MathF.Round(v)));
+                        ui.Slider("End angle (°)", bridgeEndAngle, -90, 90, Ui.FloatCallback(v => bridgeEndAngle = MathF.Round(v)));
+                        ui.ToggleField("Flip smooth dir", bridgeFlipSmooth, Ui.BoolCallback(v => bridgeFlipSmooth = v),
+                            "Reverse the Hermite / spline curve tangent direction so Surface and Spline bridges bow the opposite way.");
+                    }
+                    ui.Slider("Arch (mm)", bridgeArchMm, -500, 500, Ui.FloatCallback(v => bridgeArchMm = MathF.Round(v)));
+                    ui.Slider("Profile (%)", bridgeProfile, -100, 100, Ui.FloatCallback(v => bridgeProfile = MathF.Round(v)));
+                    ui.Slider("Bulge (%)", bridgeBulge, -100, 100, Ui.FloatCallback(v => bridgeBulge = MathF.Round(v)));
+                    ui.Button($"Bulge dir: {BridgeBulgeDirLabel}", Ui.Callback(() => { StepBridgeBulgeDir(1); __instance.RequestRedraw(); }),
+                        new Tip("Bulge direction", "Choose which direction Bulge (%) displaces intermediate rings: Auto (outward normal), Flip (inverted normal), Up (Y), Side (X), or Forward (Z)."));
+                    ui.ToggleField("Smooth shade", bridgeSmoothShade, Ui.BoolCallback(v => bridgeSmoothShade = v),
+                        "On: smooth shading across interior bridge rungs. Off: crisp faceted welded armour plates.");
+                    ui.ToggleField("Closed cyclic loft", bridgeClosedLoft, Ui.BoolCallback(v => bridgeClosedLoft = v),
+                        "For 3+ loops, also bridge the last loop back into the first to form a closed cyclic tube.");
+                    ui.Button("Reset curve", Ui.Callback(() => { ResetBridgeCurve(); __instance.RequestRedraw(); }),
+                        new Tip("Reset curve", "Reset start/end angles, arch, sweep, lean, profile, and bulge back to neutral."));
+                }
+                ui.Slider("Twist / offset", bridgeTwist, -16, 16, Ui.FloatCallback(v => bridgeTwist = Math.Clamp((int)Math.Round(v), -16, 16)));
+                ui.Button("Bridge / Loft", Ui.Callback(() => Bridge(__instance)), bridgeTip);
+                if (isEdge)
+                {
+                    var gridTip = new Tip("Grid fill", "In Edges mode, select a single closed boundary loop to fill the hole with a smooth curved quad grid matching surrounding plate normals. Use Smoothness (%) for dome curvature and Twist / offset to rotate corner placement.");
+                    ui.Button("Grid fill hole", Ui.Callback(() => GridFill(__instance)), gridTip);
+                }
+            }
+            if (isVertex)
+            {
+                var circleTip = new Tip("Circle", "In Points mode, select at least three points around a loop. Circle spaces them evenly on a flat circle around their centre. To make a smoother circle, add more points with Loop cut first. Mirror applies; Ctrl+Z undoes the edit.");
+                ui.Button("Circle selected points", Ui.Callback(() => Circle(__instance)), circleTip);
+            }
+        }
+
+        if (isCorners)
+        {
+            Ui.Section(layout, "Corners");
+            ui.InfoField("Smart corners picks how each Auto corner\nthickens, to meet the plates round it.", 2);
+            var cornersTip = new Tip("Smart corners", "For every corner left on Auto (selected faces, or the whole shape if none are selected), tries the game's own " +
+                "thickening ways: straight in, along the point, along an edge. It keeps the one whose inside corner lands nearest where this plate's inside " +
+                "meets its neighbours': no plates poking through, no gaps at joints, no spikes at sharp corners. Corners set on purpose are left alone. " +
+                "Saved with the design, so everyone sees the same plates. Mirror applies; Ctrl+Z undoes it.");
+            ui.Button("Smart corners", Ui.Callback(() => SmartCornersTool(__instance)), cornersTip);
+        }
+
+        if (isVertex || isCorners)
+        {
+            Ui.Section(layout, "Mirror fixes");
+            ui.InfoField("Fix mirror aligns nearly matching points.\nPoints with no matching partner are selected.", 2);
+            var fixTip = new Tip("Fix mirror", "Points nearly each other's mirror image (within the distance below) are made exactly so, and points " +
+                "that near the middle go onto it, so the editor's Mirror moves them together again. Selected points only, or the whole shape if none are selected. " +
+                "Points left with no mirror image are selected afterwards: the two sides differ there (merged, split or filled on one side only).");
+            ui.Slider("Pair gap (mm)", mirrorMm, 0.5f, 50, Ui.FloatCallback(v => mirrorMm = MathF.Round(v * 2) / 2));
+            ui.Button(KeepNames[(int)mirrorKeep], Ui.Callback(() => { CycleMirrorKeep(); __instance.RequestRedraw(); }), fixTip);
+            ui.Button("Fix mirror", Ui.Callback(() => FixMirror(__instance)), fixTip);
+            ui.ToggleField("Mirror merges", Plugin.MirrorMerge?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.MirrorMerge != null) Plugin.MirrorMerge.Value = v; }),
+                "With Mirror on, the game's Merge (M) merges the mirrored points on the other side too, in the same step (Ctrl+Z undoes both).");
+            ui.ToggleField("Mirror splits", Plugin.MirrorSplit?.Value ?? true, Ui.BoolCallback(v => { if (Plugin.MirrorSplit != null) Plugin.MirrorSplit.Value = v; }),
+                "With Mirror on, the game's Split cuts the mirrored edge on the other side too, in the same step (Ctrl+Z undoes both). Off: it cuts one side only, as the game does.");
+        }
     });
 
     /// Mod Options' View settings (they were the mesh panel's View and lighting section).
+    static string? BridgeSelectionHint(PlateStructureEditor e, MeshEditType selectType)
+    {
+        var mesh = e.meshEditor?.Mesh?.EditMesh;
+        if (mesh == null) return null;
+        if (selectType == MeshEditType.Face)
+        {
+            int fc = mesh.selectedFaceCount;
+            if (fc == 0) return null;
+            return fc >= 2 ? $"Ready: {fc} faces selected (Bridge Faces: tunnel or strut)" : "Select at least 2 separate faces to bridge.";
+        }
+        if (selectType == MeshEditType.Edge)
+        {
+            int ec = mesh.selectedEdgeCount;
+            if (ec == 0) return null;
+            return ec >= 2 ? $"Ready: {ec} edges selected (Bridge / Loft / Grid Fill)" : "Select a second edge chain (or a closed loop to Grid Fill).";
+        }
+        return null;
+    }
+
     internal static void DrawViewOptions(IGUIElementDrawer ui, Action<object> keep)
     {
         void Toggle(string label, bool value, Action<bool> set, string tip)

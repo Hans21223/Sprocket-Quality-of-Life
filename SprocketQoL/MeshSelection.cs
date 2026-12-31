@@ -28,6 +28,7 @@ internal static class MeshSelection
     static EditMesh? sampledMesh;
     static MeshOperatorContext? sampledContext;
     static int ticked = -1;
+    internal static int SelectionStamp { get; private set; }
     static readonly Dictionary<IntPtr,(MeshSelectOp Op,Action<EditMesh> Apply)> recalls=new();
     static readonly Dictionary<IntPtr,IntPtr> recallHistory=new();
 
@@ -36,6 +37,7 @@ internal static class MeshSelection
     [HarmonyPrefix,HarmonyPatch(typeof(DeselectAllOp),nameof(DeselectAllOp.ExecuteSelection))]
     static bool ApplyNamedSelection(MeshSelectOp __instance,MeshOperatorContext context)
     {
+        SelectionStamp++;
         if(!recalls.TryGetValue(__instance.Pointer,out var recall))return true;
         Ui.Guard("Recall selection",()=>recall.Apply(context.editor.Mesh.EditMesh));
         return false;
@@ -43,6 +45,7 @@ internal static class MeshSelection
     [HarmonyPrefix,HarmonyPatch(typeof(Operations.Operation),nameof(Operations.Operation.ReleaseInternal))]
     static void ReleaseSelection(Operations.Operation __instance)
     {
+        SelectionStamp++;
         if(recallHistory.Remove(__instance.Pointer,out var op))recalls.Remove(op);
     }
     [HarmonyPrefix,HarmonyPatch(typeof(Operations.Operation),nameof(Operations.Operation.CancelInternal))]
@@ -50,11 +53,15 @@ internal static class MeshSelection
     // Unity samples on its main thread. Reuse the native broad-phase output instead
     // of allocating a native list, or reading every element through interop, each frame.
     static readonly Il2CppSystem.Collections.Generic.List<int> candidates = new();
-    readonly record struct SampleKey(int Frame, IntPtr Mesh, IntPtr Context, ElementType Type, bool XRay,
+    readonly record struct SampleKey(int UndoCount, int SceneGen, int TransformFrame, IntPtr Mesh, IntPtr Context, ElementType Type, bool XRay,
         Vector2 Pointer, Vector2 Size, float Radius, float SurfaceAllowance, float Near, float Far,
         Matrix4x4 Projection, Matrix4x4 View, Matrix4x4 WorldToMesh, Matrix4x4 CameraToWorld, Matrix4x4 CameraProjection,
         int Vertices, int Edges, int Faces, int Loops);
     static (SampleKey Key, SampleResult Result)? lastSample;
+    readonly record struct TickKey(IntPtr Mesh, MeshEditType SelectType, bool XRay, Vector2 MousePos,
+        Matrix4x4 CamToWorld, Matrix4x4 CamProj, Matrix4x4 MeshToWorld,
+        int VertCount, int EdgeCount, int FaceCount, int UndoCount, int SceneGen);
+    static TickKey? lastTickKey;
 
     [HarmonyPrefix, HarmonyPatch(typeof(PickOp), nameof(PickOp.Sample))]
     static bool Sample(EditMesh mesh, MeshOperatorContext context, ElementType type, bool xRayMode, ref SampleResult __result)
@@ -86,14 +93,23 @@ internal static class MeshSelection
             projection *= context.MeshToWorld;
             var view = context.ViewMatrix * context.MeshToWorld;
             float surfaceMm = Plugin.MeshSurfaceAllowance?.Value ?? MeshPicking.DefaultSurfaceAllowanceMm;
-            var sampleKey = new SampleKey(Time.frameCount, mesh.Pointer, context.Pointer, type, xRayMode,
+            int undoCount = DesignEditor.Instance?.Core?.Editor?.ops?.UndoCount ?? -1;
+            var sampleKey = new SampleKey(undoCount, VehicleSceneCache.Generation, Hotkeys.TransformFrame, mesh.Pointer, context.Pointer, type, xRayMode,
                 pointer, size, radius, surfaceMm, near, far, projection, view, context.WorldToMesh,
                 camera.cameraToWorldMatrix, camera.projectionMatrix, mesh.vertices.Count, mesh.edges.Count, mesh.faces.Count, mesh.loops.Count);
-            // Hover and native sampling may share work only for the same view and mesh
-            // context. A click always samples afresh, including after a same-frame edit.
-            if (!reindexed && Mouse.current?.leftButton.wasPressedThisFrame != true
+            bool leftClick = Mouse.current?.leftButton.wasPressedThisFrame == true;
+            bool rightClick = Mouse.current?.rightButton.wasPressedThisFrame == true;
+            if (leftClick || rightClick) SelectionStamp++;
+            // Stationary-cursor cache: skip full native broad-phase + projection when view, pointer, and mesh state are unchanged.
+            if (!reindexed && !leftClick && !rightClick
+                && !Keybinds.Pressed("cycleSelection")
+                && DesignEditor.Instance?.Core?.Editor?.OperationInProgress != true
                 && lastSample is { } last && last.Key.Equals(sampleKey))
-            { __result = last.Result; return false; }
+            {
+                if (hovered != null) hovered = hovered with { Frame = Time.frameCount };
+                __result = last.Result;
+                return false;
+            }
             float Depth(Vector3 p) => -(view.m20 * p.x + view.m21 * p.y + view.m22 * p.z + view.m23);
             N2 Project(Vector3 p)
             {
@@ -277,7 +293,26 @@ internal static class MeshSelection
             && editor.meshEditor.SelectType is MeshEditType.Vertex or MeshEditType.Edge;
         bool measure = Plugin.HoverMeasurements?.Value != false;
         if (MeshAssistSettings.HoverHighlight?.Value == false && !cycling && !measure) return;
-        editor.meshEditor.Sample(editor.operations.XRayEnabled);
+
+        var editMesh = editor.meshEditor.Mesh.EditMesh;
+        var opCtx = editor.meshEditor.context.operatorContext;
+        var cam = opCtx.observer;
+        bool xRay = editor.operations.XRayEnabled;
+        var mousePos = Mouse.current?.position.ReadValue() ?? Vector2.zero;
+        int undoCount = DesignEditor.Instance?.Core?.Editor?.ops?.UndoCount ?? -1;
+        TryMeshFrame(editor, out var meshToWorld);
+        var tickKey = new TickKey(editMesh.Pointer, editor.meshEditor.SelectType, xRay, mousePos,
+            cam.cameraToWorldMatrix, cam.projectionMatrix, meshToWorld,
+            editMesh.vertices.Count, editMesh.edges.Count, editMesh.faces.Count, undoCount, VehicleSceneCache.Generation);
+        bool clicked = Mouse.current is { } mc && (mc.leftButton.wasPressedThisFrame || mc.rightButton.wasPressedThisFrame);
+        if (!clicked && !Keybinds.Pressed("cycleSelection") && lastTickKey is { } prevTick && prevTick.Equals(tickKey))
+        {
+            if (hovered != null) hovered = hovered with { Frame = Time.frameCount };
+            if (hoveredFace is { } hf) hoveredFace = (hf.Face, Time.frameCount);
+            return;
+        }
+        lastTickKey = tickKey;
+        editor.meshEditor.Sample(xRay);
     });
 
     /// The game samples the face under the mouse each frame while it's over the 3D view (and on a click): kept for Draw.
@@ -295,11 +330,25 @@ internal static class MeshSelection
 
     static void DrawMeasureBadge(Vector2 pointer, string text, float yOffset)
     {
-        hoverMeasureStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-        float width = Math.Max(78, text.Length * 9f + 16f);
-        var box = new Rect(pointer.x + 16, Screen.height - pointer.y + yOffset, width, 24);
-        GUI.Box(box, ""); GUI.Box(box, "");
-        GUI.Label(box, text, hoverMeasureStyle);
+        hoverMeasureStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = SprocketGlTheme.Ink } };
+        float width = Math.Max(78f, text.Length * 8.5f + 16f);
+        var box = new Rect(pointer.x + 16f, Screen.height - pointer.y + yOffset, width, 24f);
+        if (SprocketGlTheme.EnsureMaterial())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                if (SprocketGlTheme.BeginGlPass())
+                {
+                    SprocketGlTheme.DrawQuad(box, SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawQuad(new Rect(box.x + 1f, box.y + 1f, box.width - 2f, 2f), SprocketGlTheme.Amber);
+                    SprocketGlTheme.DrawRectOutline(box, SprocketGlTheme.Edge);
+                }
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(box, text, hoverMeasureStyle));
     }
 
     internal static void Draw()
@@ -492,7 +541,9 @@ internal static class MeshSelection
     });
     internal static void LeftEditor()
     {
-        selections.Clear(); hydrated.Clear(); cycle.Clear(); recalls.Clear(); recallHistory.Clear(); hovered=null; sampledMesh=null; sampledContext=null; ticked=-1;
+        selections.Clear(); hydrated.Clear(); cycle.Clear(); recalls.Clear(); recallHistory.Clear();
+        hovered=null; hoveredFace=null; sampledMesh=null; sampledContext=null; ticked=-1;
+        lastSample=null; lastTickKey=null;
     }
     internal static bool TryMeshFrame(PlateStructureEditor editor, out Matrix4x4 localToWorld)
     {

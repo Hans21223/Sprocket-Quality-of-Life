@@ -72,9 +72,32 @@ internal static class CommandPalette
     static IEnumerable<RightClickMenu.Command> BuiltIns()
     {
         yield return new("Workshop/Open", "Workshop", "Open QoL Workshop (presets, saved parts, recovery)", Keybinds.Shown("workshop"), true, "", WorkshopLibrary.Open);
+        yield return new("Capture/DrawingStudio", "Capture", "Drawing Studio (live blueprint preview & style presets)", Keybinds.Shown("drawingStudio"), true, "", DrawingStudio.Open);
         bool parts = DesignEditor.Instance?.SelectedParts().Count > 0;
         yield return new("Patterns/Open", "Parts", "Repeat selected parts (line or circle)", "", parts, "Select attached parts to repeat first.", PartPatterns.Open);
+
+        // Direct Mod Options / mode toggles searchable by name or initials
+        static RightClickMenu.Command BoolToggle(string id, string label, BepInEx.Configuration.ConfigEntry<bool>? entry, Action? after = null)
+        {
+            bool cur = entry?.Value ?? false;
+            return new(id, "Mod Options", $"{label}: {(cur ? "On" : "Off")}", "", entry != null, "", () =>
+            {
+                if (entry == null) return;
+                entry.Value = !entry.Value;
+                after?.Invoke();
+                DesignEditor.Instance?.Say($"{label}: {(entry.Value ? "On" : "Off")}", 3);
+            });
+        }
+        yield return BoolToggle("Options/HidePartHighlight", "Hide part highlight", Plugin.HidePartHighlight, PartHighlightToggle.ApplyNow);
+        yield return BoolToggle("Options/MirrorRivets", "Mirror rivets", Plugin.MirrorRivets);
+        yield return BoolToggle("Options/HoverMeasurements", "Hover measurements", Plugin.HoverMeasurements);
+        yield return new("Options/Fullbright", "Lighting", $"Fullbright: {(MeshTools.FullbrightOn ? "On" : "Off")}", Keybinds.Shown("fullbright"), true, "", MeshTools.ToggleFullbright);
+        yield return new("Options/NoShadows", "Lighting", "No shadows (toggle)", Keybinds.Shown("shadows"), true, "", () => Keybinds.Press("shadows"));
+        yield return BoolToggle("Options/ActiveStatusPills", "Active status pills", Plugin.ShowStatusPills);
     }
+
+    internal static int MatchScore(string? query, string section, string label) =>
+        MicroPolishMath.FuzzyMatchScore(query, section, label);
     static void Execute(RightClickMenu.Command command)
     {
         if (!command.Enabled) { message = command.Reason; redrawRows = true; return; }
@@ -107,9 +130,18 @@ internal static class CommandPalette
     static void Rows()
     {
         if(rows!=null){rows.SetActive(false);UnityEngine.Object.Destroy(rows);}rowCallbacks.Clear(); rows=NativeUi.Node("Command results",panel!.transform,0,120,1000,500).gameObject;
-        var words=search.Split(' ',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
-        shown=commands.Where(c=>(!onlyFavourites||favourites.Contains(c.Id))&&words.All(w=>(c.Section+" "+c.Label).Contains(w,StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(c=>c.Enabled).ThenByDescending(c=>favourites.Contains(c.Id)).ThenBy(c=>recent.IndexOf(c.Id)<0?int.MaxValue:recent.IndexOf(c.Id)).ThenBy(c=>c.Label,StringComparer.OrdinalIgnoreCase).ToArray();
+        bool hasQuery = !string.IsNullOrWhiteSpace(search);
+        shown = commands
+            .Where(c => !onlyFavourites || favourites.Contains(c.Id))
+            .Select(c => (Cmd: c, Score: MicroPolishMath.FuzzyMatchScore(search, c.Section, c.Label)))
+            .Where(x => x.Score > 0)
+            .OrderByDescending(x => hasQuery ? x.Score : 0)
+            .ThenByDescending(x => x.Cmd.Enabled)
+            .ThenByDescending(x => favourites.Contains(x.Cmd.Id))
+            .ThenBy(x => recent.IndexOf(x.Cmd.Id) < 0 ? int.MaxValue : recent.IndexOf(x.Cmd.Id))
+            .ThenBy(x => x.Cmd.Label, StringComparer.OrdinalIgnoreCase)
+            .Select(x => x.Cmd)
+            .ToArray();
         const int size=8;int pages=Math.Max(1,(shown.Count+size-1)/size);page=Math.Clamp(page,0,pages-1);int row=0;
         foreach(var command in shown.Skip(page*size).Take(size))
         {

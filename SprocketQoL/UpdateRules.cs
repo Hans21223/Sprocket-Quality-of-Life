@@ -19,16 +19,47 @@ public static class UpdateRules
 
     public static int[] Version(string? text)
     {
-        var parts = Regex.Matches(text ?? "", @"\d+").Take(4).Select(m => int.TryParse(m.Value, out int v) ? v : int.MaxValue).ToList();
+        string core = SplitSemVer(text).Core;
+        var parts = Regex.Matches(core, @"\d+").Take(4).Select(m => int.TryParse(m.Value, out int v) ? v : int.MaxValue).ToList();
         while (parts.Count < 4) parts.Add(0); // 1.8.8 == 1.8.8.0
         return parts.ToArray();
     }
+
+    static (string Core, string? Pre) SplitSemVer(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return ("", null);
+        string s = text.Trim();
+        int plus = s.IndexOf('+');
+        if (plus >= 0) s = s[..plus];
+        int dash = s.IndexOf('-');
+        if (dash < 0) return (s, null);
+        string pre = s[(dash + 1)..].Trim();
+        return (s[..dash], pre.Length > 0 ? pre : null);
+    }
+
+    public static bool IsPrerelease(string? text) => SplitSemVer(text).Pre != null;
 
     public static int Compare(string? a, string? b)
     {
         var x = Version(a); var y = Version(b);
         for (int i = 0; i < 4; i++) if (x[i] != y[i]) return x[i].CompareTo(y[i]);
-        return 0;
+        string? preA = SplitSemVer(a).Pre, preB = SplitSemVer(b).Pre;
+        if (preA == null && preB == null) return 0;
+        if (preA == null) return 1;  // 2.0.0 > 2.0.0-beta.1
+        if (preB == null) return -1; // 2.0.0-beta.1 < 2.0.0
+        var pa = preA.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var pb = preB.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        int len = Math.Min(pa.Length, pb.Length);
+        for (int i = 0; i < len; i++)
+        {
+            bool na = int.TryParse(pa[i], out int ia), nb = int.TryParse(pb[i], out int ib);
+            int c = na && nb ? ia.CompareTo(ib)
+                : na ? -1 // numeric identifiers have lower precedence than non-numeric (SemVer 2.0.0)
+                : nb ? 1
+                : StringComparer.OrdinalIgnoreCase.Compare(pa[i], pb[i]);
+            if (c != 0) return c;
+        }
+        return pa.Length.CompareTo(pb.Length);
     }
 
     /// A release's game versions (the "hamish.sprocket" of its sp-compat comment), or null without one.
@@ -60,19 +91,22 @@ public static class UpdateRules
     public sealed record Release(string Version, string Zip, string ZipUrl, string ShaUrl);
 
     /// The newest release for this game in the GitHub API's release list: its QoL zip and that zip's .sha256, both from
-    /// this repository's releases. Drafts and pre-releases (not tried in the game yet) are left out.
-    public static Release? Newest(string releasesJson, string? game)
+    /// this repository's releases. Drafts are always left out; pre-releases are included only on the Unstable channel.
+    public static Release? Newest(string releasesJson, string? game, bool includePrereleases = false)
     {
         Release? best = null;
         if (JsonNode.Parse(releasesJson) is not JsonArray releases) return null;
         foreach (var r in releases.OfType<JsonObject>())
         {
-            if (r["draft"]?.GetValue<bool>() == true || r["prerelease"]?.GetValue<bool>() == true || !Fits(GameSpec(r["body"]?.GetValue<string>()), game)) continue;
+            if (r["draft"]?.GetValue<bool>() == true) continue;
+            if (!includePrereleases && r["prerelease"]?.GetValue<bool>() == true) continue;
+            if (!Fits(GameSpec(r["body"]?.GetValue<string>()), game)) continue;
             var assets = (r["assets"] as JsonArray ?? new()).OfType<JsonObject>()
                 .Select(a => (Name: a["name"]?.GetValue<string>() ?? "", Url: a["browser_download_url"]?.GetValue<string>() ?? ""))
                 .Where(a => a.Url.StartsWith(DownloadPrefix, StringComparison.Ordinal)).GroupBy(a => a.Name).ToDictionary(g => g.Key, g => g.First().Url);
             foreach (var (name, url) in assets)
-                if (Regex.Match(name, @"^Quality-of-Life-(\d+(?:\.\d+){1,3})\.zip$") is { Success: true } m && assets.TryGetValue(name + ".sha256", out var sha)
+                if (Regex.Match(name, @"^Quality-of-Life-(\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?)\.zip$") is { Success: true } m && assets.TryGetValue(name + ".sha256", out var sha)
+                    && (includePrereleases || !IsPrerelease(m.Groups[1].Value))
                     && (best == null || Compare(m.Groups[1].Value, best.Version) > 0))
                     best = new(m.Groups[1].Value, name, url, sha);
         }

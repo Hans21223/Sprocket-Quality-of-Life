@@ -7,6 +7,7 @@ namespace SprocketQoL;
 public static class PrecisionGeometry
 {
     public enum FalloffShape { Smooth, Linear, Sharp, Constant }
+    public enum DistanceAnchor { PointA = 0, Center = 1, PointB = 2 }
     public sealed record Health(int Vertices, int Edges, int Faces, int OpenEdges, int NonManifoldEdges,
         int DuplicatePoints, int DegenerateFaces, int InvalidFaces, int[] ProblemVertices, int[] ProblemFaces);
     static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
@@ -191,12 +192,18 @@ public static class PrecisionGeometry
         }
         return moved;
     }
-    public static Dictionary<int,Vector3> SetDistance(IReadOnlyList<Vector3> p,int anchor,int end,float metres)
+    public static Dictionary<int,Vector3> SetDistance(IReadOnlyList<Vector3> p,int anchor,int end,float metres,DistanceAnchor mode=DistanceAnchor.PointA)
     {
         if(anchor<0||end<0||anchor>=p.Count||end>=p.Count||anchor==end||!float.IsFinite(metres)||metres<=0) return new();
         var direction=p[end]-p[anchor];
         if(direction.LengthSquared()<1e-12f) return new();
-        return new() { [end]=p[anchor]+Vector3.Normalize(direction)*metres };
+        var unit=Vector3.Normalize(direction);
+        return mode switch
+        {
+            DistanceAnchor.PointB => new() { [anchor]=p[end]-unit*metres },
+            DistanceAnchor.Center => new() { [anchor]=(p[anchor]+p[end])*0.5f-unit*(metres*0.5f), [end]=(p[anchor]+p[end])*0.5f+unit*(metres*0.5f) },
+            _ => new() { [end]=p[anchor]+unit*metres },
+        };
     }
     public static Health Inspect(IReadOnlyList<Vector3> p,IReadOnlyList<int[]> faces,float tolerance=.000001f)
     {

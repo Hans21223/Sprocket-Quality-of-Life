@@ -9,9 +9,9 @@ if (args.Contains("--update-only")) { UpdateTests.Run(); return; }
 if (args.Contains("--photo-only")) { PhotoOutputTests.Run(); return; }
 if (args.Contains("--hole-only")) { CoreAuditTests.Run(); HoleRingAlignmentTests.Run(); HoleFillTests.Run(); return; }
 if (args.Contains("--obj-only")) { ObjMeshFormatTests.Run(); ObjExportGeometryTests.Run(); ObjBlueprintImportTests.Run(); ObjPlateFilesTests.Run(); GeometryPreviewMathTests.Run(); ObjStreamingImportTests.Run(); return; }
-if (args.Contains("--paint-only")) { PartPaintPersistenceTests.Run(); OwnPaintEditTests.Run(); return; }
+if (args.Contains("--paint-only")) { PartPaintPersistenceTests.Run(); OwnPaintEditTests.Run(); PartPaint2Tests.Run(); return; }
 if (args.Contains("--ui-only")) { UiPresentationTests.Run(); return; }
-if (args.Contains("--mesh-only")) { ToolTests.Run(); SmoothSplitTests.Run(); FilletTests.Run(); BevelEdgeTests.Run(); NativeMeshBudgetTests.Run(); CutTests.RunGeometry(); HoleFillTests.Run(); SmoothEdgeRegressionTests.Run(); PrecisionGeometryTests.Run(); return; }
+if (args.Contains("--mesh-only")) { ToolTests.Run(); SmoothSplitTests.Run(); FilletTests.Run(); BevelEdgeTests.Run(); NativeMeshBudgetTests.Run(); CutTests.RunGeometry(); HoleFillTests.Run(); SmoothEdgeRegressionTests.Run(); PrecisionGeometryTests.Run(); BooleanQualityTests.Run(); return; }
 if (args.Contains("--core-only")) { CoreAuditTests.Run(); GizmoPickingTests.Run(); VehicleSessionTests.Run(); LiveEditCheckTests.Run(); return; }
 if (args.Contains("--drive-only")) { DriveSimTests.Run(); return; }
 if (args.Contains("--cloth-only")) { ClothTests.Run(); return; }
@@ -28,7 +28,18 @@ if (args.Contains("--assist-only")) { MeshAssistTests.Run(); return; }
 if (args.Contains("--patterns-only")) { PartPatternTests.Run(); return; }
 if (args.Contains("--drawing-only")) { DrawingTests.Run(); return; }
 if (args.Contains("--turret-only")) { TurretDriveTests.Run(); return; }
+if (args.Contains("--v2-only")) { SprocketQoL.Tests.RadialWheelMathTests.Run(); BridgeLoftTests.Run(); CastAndStudioTests.Run(); MicroPolishTests.Run(); ClothOverhaulTests.Run(); FoolproofToolsTests.Run(); ModelingPackTests.Run(); PartPaint2Tests.Run(); BooleanQualityTests.Run(); ViewportToolbarTests.Run(); return; }
 if (args.Contains("--clipboard-only")) { SprocketQoL.Tests.ClipboardTests.Run(); return; }
+SprocketQoL.Tests.RadialWheelMathTests.Run();
+BridgeLoftTests.Run();
+CastAndStudioTests.Run();
+MicroPolishTests.Run();
+ClothOverhaulTests.Run();
+FoolproofToolsTests.Run();
+ModelingPackTests.Run();
+PartPaint2Tests.Run();
+BooleanQualityTests.Run();
+ViewportToolbarTests.Run();
 GameBindingTests.Run();
 PartVisibilityTests.Run();
 FeedbackQolTests.Run();

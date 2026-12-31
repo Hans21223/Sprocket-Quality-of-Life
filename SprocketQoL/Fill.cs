@@ -13,10 +13,12 @@ public static class Fill
 
     /// How a region is filled: from its own points only (the fewest points; triangles paired into quads), with points
     /// added until no triangle has an angle under 22° where the outline allows it (light), with a ring of quads along
-    /// curved outline and 28° (smooth), or with a rectangular box enclosing the cut (rectangle box).
-    public enum Mode { Fewest, Light, Smooth, Rectangle, TriangleBox = Rectangle }
+    /// curved outline and 28° (smooth), with a rectangular box enclosing the cut (rectangle box), or automatic smart
+    /// selection between clean miter quads and rectangle box (auto).
+    public enum Mode { Fewest, Light, Smooth, Rectangle, TriangleBox = Rectangle, Auto = 4 }
 
     public static readonly string[] ModeNames = { "fewest points", "light fill", "smooth fill", "rectangle box" };
+    public static readonly string[] BooleanModeNames = { "fewest points", "light fill", "smooth fill", "rectangle box", "auto (smart)" };
 
     /// Faces (vertex indices, turning the same way as `outer`) covering the region between `outer` and `holes`. New
     /// vertices are appended to `pos` and described in `added` (same order).
@@ -64,6 +66,29 @@ public static class Fill
         List<int[]> Faces()
         {
             if (holes.Count == 0 && outer.Count <= 4 && plane.StrictlyConvex(outer)) return new() { outer.ToArray() };
+            if (mode == Mode.Auto)
+            {
+                var autoTris = Delaunay(plane, outer, holes);
+                var fewestFaces = PairUp(plane, autoTris, Boundary(outer, holes));
+                if (holes.Count == 0)
+                {
+                    how = "auto: fewest";
+                    return fewestFaces;
+                }
+                int maxMiterFaces = outer.Count + holes.Sum(h => h.Count) - 3;
+                if (holes.All(h => h.Count <= 4) && fewestFaces.Count > 0 && fewestFaces.Count <= maxMiterFaces && MinCornerAngleDeg(plane, fewestFaces) >= 18.0)
+                {
+                    how = "auto: miter quads";
+                    return fewestFaces;
+                }
+                if (added != null)
+                {
+                    var box = RectangleBox(pos, plane, outer, holes, added);
+                    if (box != null) { how = "auto: rectangle box"; return box; }
+                }
+                how = "auto: fewest fallback";
+                return fewestFaces;
+            }
             if (added != null && mode == Mode.Rectangle && holes.Count > 0)
             {
                 var box = RectangleBox(pos, plane, outer, holes, added);
@@ -187,7 +212,7 @@ public static class Fill
 
             foreach (float scale in new[] { 0.10f, 0.15f, 0.20f, 0.08f, 0.05f, 0.03f })
             {
-                float m = MathF.Max(0.015f, scale * size);
+                float m = MathF.Max(0.008f, scale * size);
                 var c0 = new Vector2(minX - m, minY - m);
                 var c1 = new Vector2(maxX + m, minY - m);
                 var c2 = new Vector2(maxX + m, maxY + m);
@@ -645,12 +670,21 @@ public static class Fill
             int ear = -1;
             for (int i = 0; i < rest.Count && ear < 0; i++)
                 if (IsEar(plane, rest, i)) ear = i;
-            if (ear < 0) ear = Enumerable.Range(0, rest.Count).OrderByDescending(i => Turn(plane, rest, i)).First(); // degenerate leftovers
-            tris.Add(new[] { rest[(ear - 1 + rest.Count) % rest.Count], rest[ear], rest[(ear + 1) % rest.Count] });
+            if (ear < 0)
+            {
+                // Prune collinear zero-turn ear spikes before falling back to forced ear selection.
+                int spike = -1;
+                for (int i = 0; i < rest.Count; i++)
+                    if (Math.Abs(Turn(plane, rest, i)) <= 1e-12) { spike = i; break; }
+                if (spike >= 0) { rest.RemoveAt(spike); continue; }
+                ear = Enumerable.Range(0, rest.Count).OrderByDescending(i => Turn(plane, rest, i)).First(); // degenerate leftovers
+            }
+            var t = new[] { rest[(ear - 1 + rest.Count) % rest.Count], rest[ear], rest[(ear + 1) % rest.Count] };
+            if (plane.Area(t) > 1e-14) tris.Add(t);
             rest.RemoveAt(ear);
         }
-        if (rest.Count == 3) tris.Add(rest.ToArray());
-        tris.RemoveAll(t => Math.Abs(plane.Area(t)) < 1e-14);
+        if (rest.Count == 3 && plane.Area(rest) > 1e-14) tris.Add(rest.ToArray());
+        tris.RemoveAll(t => plane.Area(t) <= 1e-14 || plane.Cross3DLength(t[0], t[1], t[2]) < 1e-9f);
 
         var fixedEdges = Boundary(outer, holes);
         for (int pass = 0; pass < 5000; pass++)
@@ -816,6 +850,25 @@ public static class Fill
         return set;
     }
 
+    static double MinCornerAngleDeg(Frame plane, List<int[]> faces)
+    {
+        double minDeg = 180.0;
+        foreach (var f in faces)
+        {
+            for (int k = 0; k < f.Length; k++)
+            {
+                Vector2 a = plane.P(f[(k - 1 + f.Length) % f.Length]) - plane.P(f[k]);
+                Vector2 b = plane.P(f[(k + 1) % f.Length]) - plane.P(f[k]);
+                float la = a.Length(), lb = b.Length();
+                if (la < 1e-8f || lb < 1e-8f) return 0.0;
+                float cos = Math.Clamp(Vector2.Dot(a, b) / (la * lb), -1f, 1f);
+                double deg = Math.Acos(cos) * (180.0 / Math.PI);
+                if (deg < minDeg) minDeg = deg;
+            }
+        }
+        return minDeg;
+    }
+
     static List<int> Clean(List<int> loop) => loop.Where((v, k) => v != loop[(k + 1) % loop.Count]).ToList();
     static (int, int) Key(int a, int b) => a < b ? (a, b) : (b, a);
     static double Cross(Vector2 a, Vector2 b) => (double)a.X * b.Y - (double)a.Y * b.X;
@@ -851,6 +904,7 @@ public static class Fill
         }
         public Vector2 P(int i) => new(Vector3.Dot(pos[i] - origin, u), Vector3.Dot(pos[i] - origin, v));
         public Vector3 At(Vector2 p) => origin + p.X * u + p.Y * v;
+        public float Cross3DLength(int a, int b, int c) => Vector3.Cross(pos[b] - pos[a], pos[c] - pos[a]).Length();
         public double Area(IList<int> loop)
         {
             double s = 0;

@@ -83,28 +83,121 @@ public static class Hotkeys
     });
 
     static Rect closeRect; // where the × was drawn last (from the screen's top left); empty while the box is hidden
-    static Rect boxRect, titleRect; // the whole box and its title bar (dragged to move the box), as drawn last
+    static Rect boxRect, titleRect, pillRect; // the whole box, its title bar, and the collapsed [F1: Shortcuts] pill
     static Vector2? dragAt;
     static readonly InputShield.Drag drag = new();
     static Rect previousPageRect, nextPageRect;
     static int hintPage, hintPageCount;
-    static GUIStyle? hintStyle;
+    static GUIStyle? hintStyle, pillStyle, welcomeStyle, titleStyle;
+    static float welcomeUntil;
+    static readonly Color PanelBg = new(0.086f, 0.090f, 0.098f, 0.94f);
+    static readonly Color PanelHover = new(0.133f, 0.141f, 0.157f, 0.96f);
+    static readonly Color PanelBorder = new(0.212f, 0.220f, 0.243f, 0.95f);
+    static readonly Color BrassAccent = new(0.710f, 0.580f, 0.380f, 1f);
+    static readonly Color BrassMuted = new(0.490f, 0.408f, 0.290f, 1f);
+    static readonly Color WarmText = new(0.910f, 0.902f, 0.878f, 1f);
+
+    static void DrawPanelFrame(Rect r, bool hover = false, bool accentTop = true)
+    {
+        if (Event.current?.type != EventType.Repaint || !RadialWheelMenu.BeginGlPass()) return;
+        GL.PushMatrix();
+        try
+        {
+            GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+            RadialWheelMenu.DrawQuad(r, hover ? PanelHover : PanelBg);
+            if (accentTop)
+                RadialWheelMenu.DrawQuad(new Rect(r.x + 1f, r.y + 1f, Math.Max(0, r.width - 2f), 2f), hover ? BrassAccent : BrassMuted);
+            RadialWheelMenu.DrawRectOutline(r, hover ? BrassAccent : PanelBorder);
+        }
+        finally { GL.PopMatrix(); }
+    }
     static float[] lineHeights = Array.Empty<float>();
     static string[] displayedHints = Array.Empty<string>();
     static float hintWidth = -1;
     static float hintHeight = -1;
+    static string cachedPillKey = "";
+    static string cachedPillText = "";
+    static float cachedPillW;
 
     internal static void LeftEditor()
     {
         structure = null; controls = null; axisKeys = null; lines = null;
         planeFor = IntPtr.Zero; checkedFrame = -1; visible = false;
-        closeRect = default; nextFind = nextLines = 0;
+        closeRect = pillRect = default; nextFind = nextLines = 0;
         previousPageRect = nextPageRect = default; hintPage = hintPageCount = 0;
+        cachedPillKey = ""; cachedPillText = ""; cachedPillW = 0f;
     }
 
     internal static void DrawBox()
     {
-        if (!(Plugin.ShowHotkeys?.Value ?? true) || !StructureSelected()) { closeRect = previousPageRect = nextPageRect = boxRect = default; return; }
+        if (Event.current?.type != EventType.Repaint) return;
+        // One-time non-blocking 6s QoL 2.0 welcome toast on first editor entry.
+        if (DesignEditor.Instance?.IsReady == true && !PhotoShot.Capturing && !DrawingSheet.Capturing)
+        {
+            if (Plugin.WelcomeShown is { Value: false } w)
+            {
+                w.Value = true;
+                welcomeUntil = Time.unscaledTime + 6f;
+            }
+            if (Time.unscaledTime < welcomeUntil)
+            {
+                welcomeStyle ??= new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 13,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = true,
+                    normal = { textColor = WarmText },
+                };
+                float toastW = Math.Min(700f, Screen.width - 40f);
+                var toastRect = new Rect((Screen.width - toastW) * 0.5f, 44f, toastW, 32f);
+                DrawPanelFrame(toastRect, hover: false, accentTop: true);
+                GUI.Label(toastRect, $"Sprocket QoL 2.0  ·  {Plugin.MenuOpens?.Value ?? "Ctrl"}+{Plugin.MenuButton?.Value ?? "Left"}-Click: Radial Wheel  ·  {Keybinds.Shown("commandSearch")}: Search  ·  {Keybinds.Shown("hotkeys")}: Shortcuts", welcomeStyle);
+            }
+        }
+
+        if (!StructureSelected()) { closeRect = previousPageRect = nextPageRect = boxRect = pillRect = default; return; }
+        if (!(Plugin.ShowHotkeys?.Value ?? false))
+        {
+            closeRect = previousPageRect = nextPageRect = boxRect = default;
+            pillStyle ??= new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = WarmText },
+            };
+            string keyShown = Keybinds.Shown("hotkeys");
+            if (keyShown != cachedPillKey || cachedPillW <= 0f)
+            {
+                cachedPillKey = keyShown;
+                cachedPillText = $"{keyShown}: Shortcuts";
+                cachedPillW = Math.Max(118f, pillStyle.CalcSize(new GUIContent(cachedPillText)).x + 20f);
+            }
+            string pillText = cachedPillText;
+            float pillW = cachedPillW;
+            float pillX, pillY;
+            if ((dragAt ?? InputShield.Read(Plugin.ShortcutsPosition?.Value)) is { } savedAt)
+            {
+                pillX = Math.Clamp(savedAt.x, 8f, Math.Max(8f, Screen.width - pillW - 8f));
+                pillY = Math.Clamp(savedAt.y, 8f, Math.Max(8f, Screen.height - 32f));
+            }
+            else
+            {
+                // Place cleanly beside the top-right inspector (never overlapping the left Compartments sidebar).
+                var inspector = Ui.InspectorBounds();
+                pillX = inspector is { } b && b.X > pillW + 24f
+                    ? b.X - pillW - 12f
+                    : Math.Max(8f, Screen.width - pillW - 360f);
+                pillY = 10f;
+            }
+            pillRect = new Rect(pillX, pillY, pillW, 24f);
+            bool hover = Mouse.current is { } m && pillRect.Contains(new Vector2(m.position.ReadValue().x, Screen.height - m.position.ReadValue().y));
+            DrawPanelFrame(pillRect, hover: hover, accentTop: true);
+            GUI.Label(pillRect, pillText, pillStyle);
+            return;
+        }
+        pillRect = default;
         bool rebuilt = lines == null || Time.unscaledTime >= nextLines;
         if (rebuilt) { lines = Lines(); nextLines = Time.unscaledTime + 1; }
         var hints = lines!;
@@ -118,7 +211,8 @@ public static class Hotkeys
         }
         float width = area.Width;
         float contentLimit = Math.Max(18, area.Height - 58);
-        var style = hintStyle ??= new GUIStyle(GUI.skin.label) { wordWrap = true, fontSize = 12 };
+        var style = hintStyle ??= new GUIStyle(GUI.skin.label) { wordWrap = true, fontSize = 12, normal = { textColor = WarmText } };
+        titleStyle ??= new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft, fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = BrassAccent } };
         if (rebuilt || hintWidth != width || hintHeight != contentLimit)
         {
             hintWidth = width; hintHeight = contentLimit;
@@ -133,11 +227,13 @@ public static class Hotkeys
         float contentHeight = 0;
         for (int i = page.Start; i < page.Start + page.Count; i++) contentHeight += lineHeights[i];
         var box = new Rect(area.X, area.Y, width, Math.Min(area.Height, (pages.Length > 1 ? 58 : 30) + contentHeight));
-        GUI.Box(box, $"Shortcuts  ({Keybinds.Shown("hotkeys")}: hide  ·  {Keybinds.Shown("menu")}: rebind  ·  drag to move)");
+        DrawPanelFrame(box, hover: false, accentTop: true);
         boxRect = box;
         titleRect = new Rect(box.x, box.y, box.width - 30, 24);
+        GUI.Label(new Rect(box.x + 10, box.y + 3, box.width - 42, 20), $"Shortcuts  ({Keybinds.Shown("hotkeys")}: hide  ·  {Keybinds.Shown("menu")}: rebind  ·  drag to move)", titleStyle);
         closeRect = new Rect(box.xMax - 26, box.y + 3, 22, 20);
-        GUI.Box(closeRect, "×");
+        DrawPanelFrame(closeRect, hover: false, accentTop: false);
+        GUI.Label(closeRect, "×", pillStyle ??= new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = WarmText } });
         float y = box.y + 26;
         for (int i = page.Start; i < page.Start + page.Count; i++)
         {
@@ -149,7 +245,9 @@ public static class Hotkeys
         {
             previousPageRect = new Rect(box.x + 10, box.yMax - 24, 24, 20);
             nextPageRect = new Rect(box.x + 38, box.yMax - 24, 24, 20);
-            GUI.Box(previousPageRect, "‹"); GUI.Box(nextPageRect, "›");
+            DrawPanelFrame(previousPageRect, hover: false, accentTop: false);
+            DrawPanelFrame(nextPageRect, hover: false, accentTop: false);
+            GUI.Label(previousPageRect, "‹", pillStyle); GUI.Label(nextPageRect, "›", pillStyle);
             GUI.Label(new Rect(box.x + 72, box.yMax - 24, Math.Max(1, width - 82), 20), $"Page {hintPage + 1} / {pages.Length}", hintStyle);
         }
     }
@@ -159,7 +257,18 @@ public static class Hotkeys
     internal static void Keys()
     {
         if (MeshTools.Typing() || DrawingSheet.Capturing || PhotoShot.Capturing) return;
-        if (Keybinds.Pressed("hotkeys")) Show(!(Plugin.ShowHotkeys?.Value ?? true));
+        if (Keybinds.Pressed("hotkeys")) Show(!(Plugin.ShowHotkeys?.Value ?? false));
+        // Collapsed [F1: Shortcuts] pill click expands the Shortcuts box.
+        if (pillRect.width > 0 && Mouse.current is { } pm)
+        {
+            var p = pm.position.ReadValue();
+            var gui = new Vector2(p.x, Screen.height - p.y);
+            if (pillRect.Contains(gui))
+            {
+                InputShield.Claim();
+                if (pm.leftButton.wasPressedThisFrame) Show(true);
+            }
+        }
         // Over the box: the game's mouse controls wait. Its title bar drags it (remembered).
         if (boxRect.width > 0 && Mouse.current is { } over)
         {
@@ -228,7 +337,7 @@ public static class Hotkeys
         found.Add($"View: {K("front")} / {K("side")} / {K("top")}  Front / side / top   |   {K("opposite")}  Opposite");
         found.Add($"Visibility: {K("hideParts")}  Hide selected   |   {K("isolate")}  Isolate   |   {K("showAllParts")}  Show all");
         found.Add($"Lighting: {K("shadows")}  Shadows   |   {K("flashlight")}  Flashlight   |   {K("fullbright")}  Fullbright");
-        found.Add($"Capture: {K("photo")}  High-res photo   |   {K("drawing")}  Drawing sheet");
+        found.Add($"Capture: {K("photo")}  High-res photo   |   {K("drawingStudio")}  Drawing Studio");
         found.Add($"Tools: {K("obj")}  OBJ export / import   |   {K("menu")}  QoL keys");
         return found;
     }

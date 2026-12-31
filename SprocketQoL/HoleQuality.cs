@@ -17,6 +17,14 @@ public static class HoleQuality
     static int segments = 32, sizePercent = 100;
     static bool cardinalPoints = true;
 
+    internal static int Segments { get => segments; set => segments = Math.Clamp(value, 4, 96); }
+    internal static int SizePercent { get => sizePercent; set => sizePercent = Math.Clamp(value, 10, 300); }
+    internal static bool CardinalPoints { get => cardinalPoints; set => cardinalPoints = value; }
+    internal static bool HolePerFace { get => holePerFace; set => holePerFace = value; }
+    internal static int HoleFillIndex { get => holeFill; set => holeFill = Math.Clamp(value, 0, FillNames.Length - 1); }
+    internal static string HoleFillLabel => FillNames[holeFill];
+    internal static void CycleHoleFill() => holeFill = (holeFill + 1) % FillNames.Length;
+
     static ushort? holeThickness; // the holed face's plate thickness, read before the game takes the face away
     static Num? originalSide;
     static PlateStructureEditor? lastEditor;
@@ -25,9 +33,19 @@ public static class HoleQuality
     {
         internal readonly EditMesh Original;
         internal readonly HoleEdit? Previous;
+        internal readonly int[] SelectedFaceIndices;
         internal string? Failure;
         internal HoleEdit(MeshTopologyEditOp topology, HoleEdit? previous)
-        { Original = topology.mesh; Previous = previous; }
+        {
+            Original = topology.mesh;
+            Previous = previous;
+            var list = new List<int>();
+            var faces = topology.mesh?.faces;
+            if (faces != null)
+                for (int i = 0; i < faces.Count; i++)
+                    if (faces[i].HasFlag(ElementFlags.Selected)) list.Add(i);
+            SelectedFaceIndices = list.ToArray();
+        }
     }
     static HoleEdit? activeEdit;
 
@@ -64,12 +82,50 @@ public static class HoleQuality
             faceSide = null;
             originalSide = null;
         }
-        if (__state.Failure == null) return;
+        if (__state.Failure == null)
+        {
+            if (lastEditor != null && __state.SelectedFaceIndices.Length > 0 && ToolDragAssist.WantPopup && !ToolDragAssist.IsAdjusting)
+                ToolDragAssist.OpenHolePopup(lastEditor, __state.SelectedFaceIndices);
+            return;
+        }
         __instance.final = __state.Original;
         __instance.Revert(__instance.context);
         __state.Original.MarkDirty(MeshDirtyFlags.All);
         Plugin.ModLog.LogWarning("Create Hole cancelled; original shape restored: " + __state.Failure);
         Ui.Guard("Create Hole", () => lastEditor?.operations.NotifyError("Create Hole: " + __state.Failure + ". Shape unchanged."));
+    }
+
+    /// Re-selects `savedFaceIndices` on the undone mesh and invokes native CreateHoleOp cleanly (for Hole adjust popup).
+    internal static bool ReplayHole(PlateStructureEditor e, int[] savedFaceIndices)
+    {
+        if (e == null || savedFaceIndices == null || savedFaceIndices.Length == 0) return false;
+        var mesh = e.meshEditor?.Mesh?.EditMesh;
+        if (mesh == null) return false;
+        var faces = mesh.faces;
+        if (savedFaceIndices.Any(i => i < 0 || i >= faces.Count)) return false;
+
+        // Clear current selection and re-select the exact pre-hole faces (and their vertices/edges).
+        for (int i = 0; i < mesh.vertices.Count; i++) mesh.vertices[i].DisableFlag(ElementFlags.Selected);
+        for (int i = 0; i < mesh.edges.Count; i++) mesh.edges[i].DisableFlag(ElementFlags.Selected);
+        for (int i = 0; i < faces.Count; i++) faces[i].DisableFlag(ElementFlags.Selected);
+        foreach (int idx in savedFaceIndices)
+        {
+            var f = faces[idx];
+            f.EnableFlag(ElementFlags.Selected);
+            var l = f.firstLoop;
+            for (int k = 0; k < f.vertexCount; k++, l = l.next)
+            {
+                l.vertex.EnableFlag(ElementFlags.Selected);
+                l.edge.EnableFlag(ElementFlags.Selected);
+            }
+        }
+        e.meshEditor!.SelectFlush();
+
+        var op = new CreateHoleOp();
+        var topo = e.meshEditor.CreateTopoOp(op);
+        var carried = MeshTools.ExecuteEdit(e.operations, topo, e.operations.GetNewGroupID());
+        e.meshEditor.SelectFlush();
+        return carried != null && !carried.cancelled;
     }
 
     /// The postfix above doesn't run when Execute throws: the hole's state goes anyway, so the next hole starts clean

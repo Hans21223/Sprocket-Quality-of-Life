@@ -111,117 +111,153 @@ internal static class ModOptions
 
         switch (part)
         {
-            case 0: General(ui, Act); return;
-            case 1: ViewLight(ui); return;
-            case 2: Building(ui); return;
-            case 3: Selection(ui); return;
-            case 4: SnapAssist(ui); return;
+            case 0: General(ui, Act, Redraw); return;
+            case 1: ViewLight(ui, Redraw); return;
+            case 2: Building(ui, Redraw); return;
+            case 3: Selection(ui, Redraw); return;
+            case 4: SnapAssist(ui, Redraw); return;
             case 5: QuickMenu(ui, Redraw); return;
-            case 6: Photos(ui, Redraw); return;
+            case 6: Photos(ui, Act, Redraw); return;
             case 7: Keys(ui, Act, Redraw); return;
             case 8: SystemTab(ui, Redraw); return;
         }
     }
 
-    static void General(IGUIElementDrawer ui, Func<Action, UnityAction> act)
+    static readonly string[] UpdateChannels = { "Stable", "Unstable" };
+    static readonly string[] MenuStyles = { "Radial Wheel", "Classic List" };
+    static readonly string[] InspectorLayouts = { "Tabbed", "Classic" };
+
+    static void General(IGUIElementDrawer ui, Func<Action, UnityAction> act, Action redraw)
     {
         ui.Header("Tools");
+        ui.ColumnCount = 2;
         var tip = new UITooltip("Workshop", "Manage tool presets, saved part groups, clipboard history, selection sets, and backups.");
         ui.Button($"Open Workshop ({Keybinds.Shown("workshop")})", act(WorkshopLibrary.Open), ref tip);
         var searchTip = new UITooltip("Search tools", "Search all editor tools, favourites, and recent actions.");
         ui.Button($"Search tools ({Keybinds.Shown("commandSearch")})", act(CommandPalette.Open), ref searchTip);
+        var modelsTip = new UITooltip("Open Models folder", "Opens Documents\\My Games\\Sprocket\\Models in Explorer.");
+        ui.Button("Open Models folder", act(ObjTransfer.OpenModelsFolder), ref modelsTip);
         var placeTip = new UITooltip("Reset positions", "Moves the QoL panel and Shortcuts box back to their default screen positions.");
-        ui.Button("Reset panel & shortcuts positions", act(() =>
+        ui.Button("Reset panel positions", act(() =>
         {
             if (Plugin.PanelPosition != null) Plugin.PanelPosition.Value = "";
             if (Plugin.ShortcutsPosition != null) Plugin.ShortcutsPosition.Value = "";
             QolPanel.Close();
         }), ref placeTip);
+        ui.ColumnCount = 1;
 
         ui.Header("Interface");
-        Toggle(ui, Plugin.ShowHotkeys, "Hotkeys box", "Show the Shortcuts box beside editable structure panels (F1 toggles it).");
-        Toggle(ui, Plugin.RotationAngle, "Rotation angle", "Show the current rotation angle next to the cursor while rotating parts or points.");
-        Toggle(ui, Plugin.PartMassMarkers, "Mass markers", "Show per-part blue mass markers when the editor's COM view filter is on.");
+        Choice(ui, redraw, Plugin.InspectorLayout, InspectorLayouts);
+        Toggle(ui, Plugin.ShowStatusPills, "Active status pills", "Show subtle clickable status pills at top-center when parts are hidden/isolated or Proportional/Fullbright/Ortho modes are active.", redraw: redraw);
+        Toggle(ui, Plugin.ShowBottomToolbar, "Bottom viewport bar", "Dock native Sprocket-style QoL icon tiles beside the bottom Transform and Overlay bars (auto-hides duplicate top status pills).", redraw: redraw);
+        if (Plugin.ShowBottomToolbar?.Value ?? true)
+        {
+            Toggle(ui, Plugin.BottomToolbarTransformGroup, "  Transform & Snap tiles", "Show Gizmo Space, Proportional, 0.5 mm Grid, Predict Snap, Relative Snap, and Rotation Snap icons beside the bottom-left Transform bar.", redraw: redraw);
+            Toggle(ui, Plugin.BottomToolbarViewGroup, "  View & Lighting tiles", "Show Isolate, Ortho, Fullbright, Flashlight, Shadows, Turret Arcs, and Hide Outline icons beside the bottom-right Overlay bar.", redraw: redraw);
+        }
+        Toggle(ui, Plugin.ShowHotkeys, "Hotkeys box", "Show the full Shortcuts box beside editable structure panels (F1 toggles it; collapsed to [F1: Shortcuts] pill when off).", redraw: redraw);
+        Toggle(ui, Plugin.RotationAngle, "Rotation angle", "Show the current rotation angle next to the cursor while rotating parts or points.", redraw: redraw);
+        Toggle(ui, Plugin.PartMassMarkers, "Mass markers", "Show per-part blue mass markers when the editor's COM view filter is on.", redraw: redraw);
         Slider(ui, Plugin.UiScalePercent, "UI scale (%)", 50, 200, 5);
         Slider(ui, Plugin.DesignerCameraPercent, "Camera speed (%)", 1, 100, 1);
         if (Plugin.BackupsKept is { } backups)
         {
             var change = Ui.FloatCallback(v => backups.Value = (int)MathF.Round(v));
             keepFloats.Add(change);
-            ui.Slider("Backups (0: all)", backups.Value, 0, 500, change);
+            ui.Slider(Mark("Backups (0: all)", backups), backups.Value, 0, 500, change);
         }
-        ui.InfoField("Camera speed affects only the builder camera. Tool settings save automatically.", 2);
+        ResetTabButton(ui, redraw, "General", Plugin.InspectorLayout, Plugin.ShowStatusPills, Plugin.ShowBottomToolbar, Plugin.BottomToolbarTransformGroup, Plugin.BottomToolbarViewGroup, Plugin.ShowHotkeys, Plugin.RotationAngle, Plugin.PartMassMarkers, Plugin.UiScalePercent, Plugin.DesignerCameraPercent, Plugin.BackupsKept);
     }
 
-    static void ViewLight(IGUIElementDrawer ui)
+    static void ViewLight(IGUIElementDrawer ui, Action redraw)
     {
         ui.Header("Visibility & lighting");
         Slider(ui, Plugin.HiddenPartOpacity, "Hide opacity (%)", 0, 100, 5, IsolateView.RefreshOpacity);
-        Toggle(ui, Plugin.HidePartHighlight, "Hide highlight", "Hide the yellow outline and diagonal stripe overlay on selected or hovered parts.", PartHighlightToggle.ApplyNow);
+        Toggle(ui, Plugin.HidePartHighlight, "Hide highlight", "Hide the yellow outline and diagonal stripe overlay on selected or hovered parts.", PartHighlightToggle.ApplyNow, redraw);
         Slider(ui, Plugin.FlashlightPercent, "Flashlight (%)", 5, 300, 5);
         Slider(ui, Plugin.FullbrightPercent, "Fullbright (%)", 1, 100, 1, MeshTools.RefreshFullbright);
-        Toggle(ui, Plugin.StopNaNs, "Black box fix", "Fix black boxes caused by smoke and fire on some GPUs (enables Stop NaNs on cameras; slight GPU cost).");
+        Toggle(ui, Plugin.StopNaNs, "Black box fix", "Fix black boxes caused by smoke and fire on some GPUs (enables Stop NaNs on cameras; slight GPU cost).", redraw: redraw);
         ui.InfoField("Light brightness is % of sunlight. Hide opacity 0% makes F2/F3 hidden parts completely invisible.", 2);
 
         ui.Header("Orthographic view");
         MeshTools.DrawViewOptions(ui, keepOther.Add);
+        ResetTabButton(ui, redraw, "View & Light", Plugin.HiddenPartOpacity, Plugin.HidePartHighlight, Plugin.FlashlightPercent, Plugin.FullbrightPercent, Plugin.StopNaNs);
     }
 
-    static void Building(IGUIElementDrawer ui)
+    static void Building(IGUIElementDrawer ui, Action redraw)
     {
-        ui.Header("Snapping");
-        Toggle(ui, Plugin.RelativeSnap, "Relative snap", "Move snapped points in grid steps from their starting position instead of snapping them onto the world grid.");
+        ui.Header("Snapping & Booleans");
+        Toggle(ui, Plugin.RelativeSnap, "Relative snap", "Move snapped points in grid steps from their starting position instead of snapping them onto the world grid.", redraw: redraw);
         Slider(ui, Plugin.RotationSnap, "Rotation snap (°)", 0, 45, 0.5f);
-        Toggle(ui, Plugin.RivetPreview, "Rivet preview", "Preview rivet lines, dots, length, count, and mirrored lines while placing or moving rivets.");
-        Toggle(ui, Plugin.RivetSnap, "Rivet snap", "Snap rivet lines to straight angles, nearby rivets, or parallel plate edges. Hold Alt while placing or moving rivets to disable snap.");
-        ui.InfoField("Set Rotation snap to 0 for Sprocket's default step. Hold Alt while placing rivets to bypass rivet snap.", 2);
+        Toggle(ui, Plugin.RivetPreview, "Rivet preview", "Preview rivet lines, dots, length, count, and mirrored lines while placing or moving rivets.", redraw: redraw);
+        Toggle(ui, Plugin.RivetSnap, "Rivet snap", "Snap rivet lines to straight angles, nearby rivets, or parallel plate edges. Hold Alt while placing or moving rivets to disable snap.", redraw: redraw);
+        Toggle(ui, Plugin.BooleanCleanSlivers, "Clean seam slivers", "Collapse tiny micro-sliver edges (< 3 mm) along Boolean Union seams so Fillet and Bevel run cleanly.", redraw: redraw);
+        Toggle(ui, Plugin.BooleanSelectSeam, "Select union seam", "Automatically switch to Edges mode and select the welded seam ring after a Boolean Union.", redraw: redraw);
 
         ui.Header("Mirror");
-        Toggle(ui, Plugin.MirrorMerge, "Mirror merge", "When Mirror is on, Merge (M) also merges the matching points on the other side.");
-        Toggle(ui, Plugin.MirrorSplit, "Mirror split", "When Mirror is on, Split also cuts the matching edge on the other side.");
-        Toggle(ui, Plugin.MirrorRivets, "Mirror rivets", "With Mirror on, rivet edits also apply to the opposite side.");
-        Toggle(ui, Plugin.TurretMirror, "Turret mirror", "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.");
+        Toggle(ui, Plugin.MirrorMerge, "Mirror merge", "When Mirror is on, Merge (M) also merges the matching points on the other side.", redraw: redraw);
+        Toggle(ui, Plugin.MirrorSplit, "Mirror split", "When Mirror is on, Split also cuts the matching edge on the other side.", redraw: redraw);
+        Toggle(ui, Plugin.MirrorRivets, "Mirror rivets", "With Mirror on, rivet edits also apply to the opposite side.", redraw: redraw);
+        Toggle(ui, Plugin.TurretMirror, "Turret mirror", "Keep mirrored turrets synced as you build and move them. Turn off to build asymmetric turret pairs.", redraw: redraw);
 
-        if (!SlideAssist.Available) return;
-        ui.Header("Slide");
-        Toggle(ui, Plugin.SlidePanel, "Slide panel", "Shows a small popup after an edge slide to tweak amount, Even, Flip, and Clamp. While sliding, type a percentage or hold Apply prediction to align.");
-        Toggle(ui, Plugin.SlideAfterCut, "Slide after cut", "Automatically starts sliding a single loop cut right after creating it. Right-click keeps it centred.");
+        ui.Header("Live drag & popups");
+        Toggle(ui, Plugin.LegacyToolMode, "Legacy mode", "Use instant one-click mesh tools without live drag editing or floating adjust popups.", () =>
+        {
+            if (Plugin.LegacyToolMode?.Value == true) ToolDragAssist.CancelAll();
+        }, redraw);
+        Toggle(ui, Plugin.InteractiveToolDrag, "Drag editing", "Preview and adjust Bevel, Smooth Edge, Fillet, Inset, Extrude, and Loop Cut by dragging the mouse before applying.", redraw: redraw);
+        Toggle(ui, Plugin.ToolAdjustPopups, "Adjust popups", "Show a floating adjust popup after applying mesh tools so you can fine-tune parameters cleanly.", redraw: redraw);
+
+        if (SlideAssist.Available)
+        {
+            ui.Header("Slide");
+            Toggle(ui, Plugin.SlidePanel, "Slide panel", "Shows a small popup after an edge slide to tweak amount, Even, Flip, and Clamp.", redraw: redraw);
+            Toggle(ui, Plugin.SlideAfterCut, "Slide after cut", "Automatically starts sliding a single loop cut right after creating it. Right-click keeps it centred.", redraw: redraw);
+        }
+        ResetTabButton(ui, redraw, "Building", Plugin.RelativeSnap, Plugin.RotationSnap, Plugin.RivetPreview, Plugin.RivetSnap, Plugin.BooleanCleanSlivers, Plugin.BooleanSelectSeam, Plugin.MirrorMerge, Plugin.MirrorSplit, Plugin.MirrorRivets, Plugin.TurretMirror, Plugin.LegacyToolMode, Plugin.InteractiveToolDrag, Plugin.ToolAdjustPopups, Plugin.SlidePanel, Plugin.SlideAfterCut);
     }
 
-    static void Selection(IGUIElementDrawer ui)
+    static void Selection(IGUIElementDrawer ui, Action redraw)
     {
         ui.Header("Point and edge selection");
-        Toggle(ui, Plugin.BetterMeshPicking, "Better picking", "Select the closest visible point or edge to your cursor. Turn off for Sprocket's default picker.");
+        Toggle(ui, Plugin.BetterMeshPicking, "Better picking", "Select the closest visible point or edge to your cursor. Turn off for Sprocket's default picker.", redraw: redraw);
         Slider(ui, Plugin.MeshPickRadius, "Click radius (px)", 4, 30, 1);
         Slider(ui, Plugin.MeshSurfaceAllowance, "Surface (mm)", 0, 5, 0.5f);
-        Toggle(ui, MeshAssistSettings.HoverHighlight, "Hover highlight", "Highlight the point or edge your click will select.");
-        Toggle(ui, Plugin.HoverMeasurements, "Hover measure", "Show edge length (mm) and face slope angle (°) next to the cursor in freeform mode.");
-        Toggle(ui, MeshAssistSettings.CyclePicking, "Cycle overlaps", $"Press {Keybinds.Shown("cycleSelection")} to cycle between overlapping points or edges.");
-        ui.InfoField("Click radius stays the same size on screen at any zoom. Surface allowance grabs seam points slightly behind a plate (0 = visible only).", 3);
+        Toggle(ui, MeshAssistSettings.HoverHighlight, "Hover highlight", "Highlight the point or edge your click will select.", redraw: redraw);
+        Toggle(ui, Plugin.HoverMeasurements, "Hover measure", "Show edge length (mm) and face slope angle (°) next to the cursor in freeform mode.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.CyclePicking, "Cycle overlaps", $"Press {Keybinds.Shown("cycleSelection")} to cycle between overlapping points or edges.", redraw: redraw);
+        ui.InfoField("Click radius stays the same size on screen at any zoom. Surface allowance grabs seam points slightly behind a plate (0 = visible only).", 2);
+        ResetTabButton(ui, redraw, "Selection", Plugin.BetterMeshPicking, Plugin.MeshPickRadius, Plugin.MeshSurfaceAllowance, MeshAssistSettings.HoverHighlight, Plugin.HoverMeasurements, MeshAssistSettings.CyclePicking);
     }
 
-    static void SnapAssist(IGUIElementDrawer ui)
+    static void SnapAssist(IGUIElementDrawer ui, Action redraw)
     {
         ui.Header("Snap predictions");
-        Toggle(ui, Plugin.PredictiveBuild, "Predict moves", "Preview nearby snap targets while moving points, edges, or faces. Hold Apply prediction to snap.");
+        Toggle(ui, Plugin.PredictiveBuild, "Predict moves", "Preview nearby snap targets while moving points, edges, or faces. Hold Apply prediction to snap.", redraw: redraw);
         Slider(ui, Plugin.PredictionRadius, "Range (pixels)", 4, 40, 1);
-        Toggle(ui, Plugin.PredictEdgeMidpoints, "Edge midpoints", "Suggest the midpoint of nearby edges as snap targets.");
-        Toggle(ui, Plugin.PredictFaceCentres, "Face centres", "Suggest the centre of nearby faces as snap targets.");
-        Toggle(ui, MeshAssistSettings.CrossPartTargets, "Other parts", "Allow snap suggestions from other plate structures on the vehicle.");
-        Toggle(ui, MeshAssistSettings.EdgeSurfaceTargets, "Anywhere on edges", "Suggest the closest point anywhere along a nearby edge.");
-        Toggle(ui, MeshAssistSettings.FaceSurfaceTargets, "Face surfaces", "Suggest the closest point on a nearby face.");
+        Toggle(ui, Plugin.PredictEdgeMidpoints, "Edge midpoints", "Suggest the midpoint of nearby edges as snap targets.", redraw: redraw);
+        Toggle(ui, Plugin.PredictFaceCentres, "Face centres", "Suggest the centre of nearby faces as snap targets.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.CrossPartTargets, "Other parts", "Allow snap suggestions from other plate structures on the vehicle.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.EdgeSurfaceTargets, "Anywhere on edges", "Suggest the closest point anywhere along a nearby edge.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.FaceSurfaceTargets, "Face surfaces", "Suggest the closest point on a nearby face.", redraw: redraw);
         ui.InfoField($"Hold {Keybinds.Shown("applyPrediction")} while moving to snap to the suggested target (rebind under Keys > Editing keys).", 2);
+        ResetTabButton(ui, redraw, "Snap Assist", Plugin.PredictiveBuild, Plugin.PredictionRadius, Plugin.PredictEdgeMidpoints, Plugin.PredictFaceCentres, MeshAssistSettings.CrossPartTargets, MeshAssistSettings.EdgeSurfaceTargets, MeshAssistSettings.FaceSurfaceTargets);
     }
 
     static void QuickMenu(IGUIElementDrawer ui, Action redraw)
     {
-        ui.Header("Trigger");
-        ui.InfoField("Hold the modifier and click the chosen mouse button (without dragging) to open the quick menu. Set to Off to disable.", 2);
+        ui.Header("Style & trigger");
+        Choice(ui, redraw, Plugin.QuickMenuStyle, MenuStyles);
         Choice(ui, redraw, Plugin.MenuOpens, RightClickMenu.Holds);
         Choice(ui, redraw, Plugin.MenuButton, RightClickMenu.Buttons);
+        ui.ColumnCount = 2;
+        var wheelTip = new UITooltip("Customize Wheel", "Open the visual Radial Wheel editor to drag-swap slices and bind actions per context ring.");
+        var wheelCb = Ui.Callback(() => RadialWheelCustomizer.OpenWindow()); keep.Add(wheelCb);
+        ui.Button("Customize Wheel...", wheelCb, ref wheelTip);
         var controlsTip = new UITooltip("Base-game controls", "Change Sprocket's built-in keys and mouse buttons. Uses Apply, Accept, and Cancel.");
         var controls = Ui.Callback(() => { part = 7; keyTab = 2; Stop(); redraw(); }); keep.Add(controls);
         ui.Button("Edit base-game controls", controls, ref controlsTip);
+        ui.ColumnCount = 1;
 
         var sections = RightClickMenu.Sections.ToList();
         ui.Header("Items shown");
@@ -244,17 +280,25 @@ internal static class ModOptions
         keep.Add(all);
         var tip = new UITooltip("Show all items", "Restore all hidden items to the quick menu.");
         ui.Button("Show all items", all, ref tip);
+        ResetTabButton(ui, redraw, "Quick Menu", Plugin.QuickMenuStyle, Plugin.MenuOpens, Plugin.MenuButton, Plugin.MenuHidden);
     }
 
-    static void Photos(IGUIElementDrawer ui, Action redraw)
+    static void Photos(IGUIElementDrawer ui, Func<Action, UnityAction> act, Action redraw)
     {
         ui.Header("F8 photo resolution");
         ui.InfoField("Choose the saved F8 photo width (long edge): 2K = 2560, 4K = 3840, 6K = 5760, 8K = 7680 px.", 2);
         Choice(ui, redraw, Plugin.PhotoResolution, PhotoOutput.Resolutions);
         ui.Header("Capture method");
         Choice(ui, redraw, Plugin.PhotoMethod, PhotoOutput.Methods);
-        ui.InfoField("Render draws the scene at full resolution for sharper detail. Upscale enlarges the screen image. Screen uses your current display size.", 3);
-        ui.InfoField($"Press {Keybinds.Shown("photo")} in Photo Mode to capture. Settings save immediately.", 2);
+        ui.InfoField("Render draws the scene at full resolution for sharper detail. Upscale enlarges the screen image. Screen uses your current display size.", 2);
+        ui.ColumnCount = 2;
+        var photosTip = new UITooltip("Open Photos folder", "Opens Documents\\My Games\\Sprocket\\Photos in Explorer.");
+        ui.Button("Open Photos folder", act(PhotoShot.OpenPhotosFolder), ref photosTip);
+        var modelsTip = new UITooltip("Open Models folder", "Opens Documents\\My Games\\Sprocket\\Models in Explorer.");
+        ui.Button("Open Models folder", act(ObjTransfer.OpenModelsFolder), ref modelsTip);
+        ui.ColumnCount = 1;
+        ui.InfoField($"Press {Keybinds.Shown("photo")} in Photo Mode to capture. Settings save immediately.", 1);
+        ResetTabButton(ui, redraw, "Photos", Plugin.PhotoResolution, Plugin.PhotoMethod);
     }
 
     static void Keys(IGUIElementDrawer ui, Func<Action, UnityAction> act, Action redraw)
@@ -304,14 +348,14 @@ internal static class ModOptions
     static void SystemTab(IGUIElementDrawer ui, Action redraw)
     {
         ui.Header("Updates");
-        Toggle(ui, Plugin.AutoUpdate, "Auto update", "Check GitHub for newer Quality of Life releases on startup and install them automatically for the next launch.");
-        ui.InfoField($"Quality of Life {Plugin.Version}. {Updater.Status}", 1);
+        Toggle(ui, Plugin.AutoUpdate, "Auto update", "Check GitHub for newer Quality of Life releases on startup and install them automatically for the next launch.", redraw: redraw);
+        Choice(ui, redraw, Plugin.UpdateChannel, UpdateChannels);
+        ui.InfoField($"Quality of Life {Plugin.Version} ({Plugin.UpdateChannel?.Value ?? "Stable"}). {Updater.Status}", 1);
         var checkTip = new UITooltip("Check now", "Check for a newer release now. Any update installs automatically for the next launch.");
         var check = Ui.Callback(() => { Updater.Check(); redraw(); }); keep.Add(check);
         ui.Button("Check for updates now", check, ref checkTip);
 
         ui.Header("QoL part panel");
-        ui.InfoField("Fallback side panel showing QoL sections for selected parts. Automatic only opens it if a game update breaks the built-in part panel.", 2);
         int mode = Array.IndexOf(QolPanel.Modes, QolPanel.Mode);
         var pickMode = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(new Action<int>(i =>
         {
@@ -322,13 +366,41 @@ internal static class ModOptions
         ui.TabGroup(pickMode, Math.Max(0, mode), QolPanel.Modes);
 
         ui.Header("Diagnostics & hooks");
-        Toggle(ui, Plugin.RecordDrives, "Record drives", "Log drivetrain physics data to BepInEx\\SprocketQoL-drives while driving (for troubleshooting).");
+        Toggle(ui, Plugin.RecordDrives, "Record drives", "Log drivetrain physics data to BepInEx\\SprocketQoL-drives while driving (for troubleshooting).", redraw: redraw);
+        ui.InfoField($"QoL frame budget: {FrameBudgetMonitor.Summary}", 1);
         var failed = Hooks.Failures.ToList();
         ui.InfoField(failed.Count == 0
             ? $"All {Hooks.Attached} game hooks are active — everything is working normally."
             : $"{Hooks.Attached} of {Hooks.Report.Count} game hooks attached. Unavailable features are listed below.", 2);
-        foreach (var f in failed.Take(8)) ui.InfoField($"{f.Feature}: {f.Hook}. {f.Error}", 2, new Color(1f, 0.6f, 0.5f));
-        if (failed.Count > 8) ui.InfoField($"...and {failed.Count - 8} more (BepInEx\\LogOutput.log lists them all).", 1);
+        foreach (var f in failed.Take(6)) ui.InfoField($"{f.Feature}: {f.Hook}. {f.Error}", 2, new Color(1f, 0.6f, 0.5f));
+        if (failed.Count > 6) ui.InfoField($"...and {failed.Count - 6} more (BepInEx\\LogOutput.log lists them all).", 1);
+        ResetTabButton(ui, redraw, "System", Plugin.AutoUpdate, Plugin.UpdateChannel, Plugin.PanelMode, Plugin.RecordDrives);
+    }
+
+    static bool IsModified(ConfigEntryBase? entry)
+    {
+        if (entry == null) return false;
+        object? cur = entry.BoxedValue;
+        object? def = entry.DefaultValue;
+        if (cur is float cf && def is float df) return MathF.Abs(cf - df) > 1e-4f;
+        return !Equals(cur, def);
+    }
+
+    static string Mark(string label, ConfigEntryBase? entry) => IsModified(entry) ? $"● {label}" : label;
+
+    static void ResetTabButton(IGUIElementDrawer ui, Action redraw, string tabName, params ConfigEntryBase?[] entries)
+    {
+        bool anyModified = entries.Any(IsModified);
+        var tip = new UITooltip("Reset tab to defaults", $"Restore all settings on the {tabName} tab to their default values.");
+        var cb = Ui.Callback(() =>
+        {
+            foreach (var e in entries) if (e != null) e.BoxedValue = e.DefaultValue;
+            PartHighlightToggle.ApplyNow();
+            IsolateView.RefreshOpacity();
+            redraw();
+        });
+        keep.Add(cb);
+        ui.Button(anyModified ? "● Reset tab to defaults" : "Reset tab to defaults", cb, ref tip);
     }
 
     static void Choice(IGUIElementDrawer ui, Action redraw, ConfigEntry<string>? entry, string[] choices)
@@ -340,15 +412,19 @@ internal static class ModOptions
             entry.Value = choices[i]; redraw();
         }))!;
         keepInts.Add(pick);
-        ui.TabGroup(pick, Math.Max(0, Array.IndexOf(choices, entry.Value)), choices);
+        int selected = Math.Max(0, Array.IndexOf(choices, entry.Value));
+        var display = IsModified(entry)
+            ? choices.Select((c, idx) => idx == selected ? $"● {c}" : c).ToArray()
+            : choices;
+        ui.TabGroup(pick, selected, display);
     }
 
-    static void Toggle(IGUIElementDrawer ui, ConfigEntry<bool>? entry, string label, string tooltip, Action? onChange = null)
+    static void Toggle(IGUIElementDrawer ui, ConfigEntry<bool>? entry, string label, string tooltip, Action? onChange = null, Action? redraw = null)
     {
         if (entry == null) return;
-        var change = Ui.BoolCallback(v => { entry.Value = v; onChange?.Invoke(); });
+        var change = Ui.BoolCallback(v => { entry.Value = v; onChange?.Invoke(); redraw?.Invoke(); });
         keepBools.Add(change);
-        ui.ToggleField(label, entry.Value, change, tooltip);
+        ui.ToggleField(Mark(label, entry), entry.Value, change, tooltip);
     }
 
     static void Slider(IGUIElementDrawer ui, ConfigEntry<float>? entry, string label, float min, float max, float step, Action? onChange = null)
@@ -356,6 +432,6 @@ internal static class ModOptions
         if (entry == null) return;
         var change = Ui.FloatCallback(v => { entry.Value = MathF.Round(v / step) * step; onChange?.Invoke(); });
         keepFloats.Add(change);
-        ui.Slider(label, entry.Value, min, max, change);
+        ui.Slider(Mark(label, entry), entry.Value, min, max, change);
     }
 }

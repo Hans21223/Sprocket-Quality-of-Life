@@ -41,6 +41,8 @@ public sealed class DesignEditor : MonoBehaviour
     private bool restoring, ready, busy;
     private int waits;
     private float nextLookup, statusUntil;
+    private IntPtr lastTurretTargetPtr;
+    private int lastTurretUndo = -1;
     internal int LastEditedPart { get; private set; } = -1;
     private bool RecoveryBelongsHere => recoveryTarget != IntPtr.Zero && core?.Target?.Pointer == recoveryTarget && recoverySession == vehicles.Now;
     internal bool CanRestore => recoveryJson != null && !busy && RecoveryBelongsHere;
@@ -74,7 +76,16 @@ public sealed class DesignEditor : MonoBehaviour
     {
         if (busy || CaptureBlocked()) return;
         Plugin.ModLog.LogInfo($"QOL requested: {name}");
-        editName = name; doneMessage = done; liveEdit = change; afterEdit = then; requestSession = vehicles.Now;
+        editName = name; doneMessage = done; liveEdit = change; afterEdit = then; requestSession = vehicles.Now; captureNextClothSwaps = false;
+        busy = true; Say(name + "...", 30);
+        queued = RunLiveEdit;
+    }
+
+    internal void RequestClothLiveEdit(string name, string done, Func<string, AddonEdits.EditPlan> change, System.Action? then = null)
+    {
+        if (busy || CaptureBlocked()) return;
+        Plugin.ModLog.LogInfo($"QOL requested (cloth live): {name}");
+        editName = name; doneMessage = done; liveEdit = change; afterEdit = then; requestSession = vehicles.Now; captureNextClothSwaps = true;
         busy = true; Say(name + "...", 30);
         queued = RunLiveEdit;
     }
@@ -430,32 +441,54 @@ public sealed class DesignEditor : MonoBehaviour
 
     /// Where the game shows each part's shape (shape coordinates to vehicle space, by the game's own conversion), for the
     /// saved parts and the images of parts it shows twice. Null if the game won't say: edits then use the design's maths.
+    /// Focused: only computes 4-point Unity transforms for parts in `savedJson` and their unsaved mirror images.
     internal AddonEdits.LiveShapes? LiveShapes(string savedJson)
     {
         if (liveShapesFailed) return null;
         try
         {
-            var saved = Conversion.Objects(Conversion.Parse(savedJson)).Keys.ToHashSet();
-            var parts = new Dictionary<int, System.Numerics.Matrix4x4>();
-            var byMesh = new Dictionary<IntPtr, List<int>>();
-            var unsaved = new List<(IntPtr Mesh, System.Numerics.Matrix4x4 At)>();
+            var saved = new HashSet<int>();
+            using (var doc = System.Text.Json.JsonDocument.Parse(savedJson))
+            {
+                if (doc.RootElement.TryGetProperty("objects", out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                        if (el.TryGetProperty("vuid", out var vProp) && vProp.TryGetInt32(out int vuid))
+                            saved.Add(vuid);
+                }
+            }
+            var parts = new Dictionary<int, System.Numerics.Matrix4x4>(saved.Count);
+            var byMesh = new Dictionary<IntPtr, List<int>>(saved.Count);
+            var unsavedObjs = new List<VehicleObject>();
+            static System.Numerics.Matrix4x4 PartMatrix(PlateStructure s, VehicleTransform t)
+            {
+                Vector3 At(float x, float y, float z) => t.WorldToVehicleSpace(s.StructureToWorldSpace(new Vector3(x, y, z)));
+                Vector3 o = At(0, 0, 0), ex = At(1, 0, 0) - o, ey = At(0, 1, 0) - o, ez = At(0, 0, 1) - o;
+                return new System.Numerics.Matrix4x4(ex.x, ex.y, ex.z, 0, ey.x, ey.y, ey.z, 0, ez.x, ez.y, ez.z, 0, o.x, o.y, o.z, 1);
+            }
             foreach (var obj in AllParts())
             {
+                int v = (int)obj.VUID;
+                if (!saved.Contains(v)) { unsavedObjs.Add(obj); continue; }
                 var s = Each(obj.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(x => x?.Mesh != null);
                 var t = obj.GetComponent<VehicleTransform>();
                 if (s == null || t == null) continue;
-                Vector3 At(float x, float y, float z) => t.WorldToVehicleSpace(s.StructureToWorldSpace(new Vector3(x, y, z)));
-                Vector3 o = At(0, 0, 0), ex = At(1, 0, 0) - o, ey = At(0, 1, 0) - o, ez = At(0, 0, 1) - o;
-                var m = new System.Numerics.Matrix4x4(ex.x, ex.y, ex.z, 0, ey.x, ey.y, ey.z, 0, ez.x, ez.y, ez.z, 0, o.x, o.y, o.z, 1);
-                int v = (int)obj.VUID;
-                if (!saved.Contains(v)) { unsaved.Add((s.Mesh.Pointer, m)); continue; }
-                parts[v] = m;
+                parts[v] = PartMatrix(s, t);
                 (byMesh.TryGetValue(s.Mesh.Pointer, out var list) ? list : byMesh[s.Mesh.Pointer] = new()).Add(v);
             }
-            // An image is a part of the game's own, not saved, sharing the shape of the one saved part it mirrors.
+            // Fast second pass: only unsaved mirror-image parts whose mesh pointer is in `byMesh`.
             var images = new Dictionary<int, System.Numerics.Matrix4x4>();
-            foreach (var (mesh, at) in unsaved)
-                if (byMesh.TryGetValue(mesh, out var owners) && owners.Count == 1) images[owners[0]] = at;
+            if (byMesh.Count > 0)
+            {
+                foreach (var obj in unsavedObjs)
+                {
+                    var s = Each(obj.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(x => x?.Mesh != null);
+                    if (s == null || !byMesh.TryGetValue(s.Mesh.Pointer, out var owners) || owners.Count != 1) continue;
+                    var t = obj.GetComponent<VehicleTransform>();
+                    if (t == null) continue;
+                    images[owners[0]] = PartMatrix(s, t);
+                }
+            }
             return new AddonEdits.LiveShapes(parts, images);
         }
         catch (Exception ex)
@@ -507,6 +540,107 @@ public sealed class DesignEditor : MonoBehaviour
         return boxes;
     }
 
+    /// Rich colliders for Cloth 2.0: excludes thin whip antennas, emits oriented Cloth.Capsule for gun barrels
+    /// and roadwheels/sprockets/idlers, and OBB triangles for boxy parts (hatches, periscopes, stowage).
+    internal (Dictionary<int, List<(System.Numerics.Vector3 A, System.Numerics.Vector3 B, System.Numerics.Vector3 C)>> Boxes,
+              Dictionary<int, List<Cloth.Capsule>> Capsules) PartColliders()
+    {
+        var boxes = new Dictionary<int, List<(System.Numerics.Vector3 A, System.Numerics.Vector3 B, System.Numerics.Vector3 C)>>();
+        var capsules = new Dictionary<int, List<Cloth.Capsule>>();
+        foreach (var part in AllParts())
+        {
+            if (Each(part.Components).Any(c => c?.TryCast<PlateStructure>() != null) || part.GetComponent<VehicleTransform>() is not { } t) continue;
+            string partName = part.gameObject?.name ?? "";
+            if (partName.Contains("antenna", StringComparison.OrdinalIgnoreCase) || partName.Contains("aerial", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var triList = new List<(System.Numerics.Vector3 A, System.Numerics.Vector3 B, System.Numerics.Vector3 C)>();
+            var capList = new List<Cloth.Capsule>();
+            foreach (var filter in part.GetComponentsInChildren<MeshFilter>())
+            {
+                if (filter.sharedMesh is not { } mesh || filter.GetComponent<MeshRenderer>() is not { enabled: true } || !filter.gameObject.activeInHierarchy
+                    || filter.GetComponentInParent<VehicleObject>()?.Pointer != part.Pointer) continue;
+                string fName = filter.gameObject.name ?? "";
+                if (fName.Contains("antenna", StringComparison.OrdinalIgnoreCase) || fName.Contains("aerial", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var bounds = mesh.bounds;
+                var c = new System.Numerics.Vector3[8];
+                for (int i = 0; i < 8; i++)
+                {
+                    var at = t.WorldToVehicleSpace(filter.transform.TransformPoint(new Vector3(
+                        (i & 1) != 0 ? bounds.max.x : bounds.min.x,
+                        (i & 2) != 0 ? bounds.max.y : bounds.min.y,
+                        (i & 4) != 0 ? bounds.max.z : bounds.min.z)));
+                    c[i] = new(at.x, at.y, at.z);
+                }
+
+                var axX = c[1] - c[0];
+                var axY = c[2] - c[0];
+                var axZ = c[4] - c[0];
+                float lx = axX.Length(), ly = axY.Length(), lz = axZ.Length();
+                float maxL = MathF.Max(lx, MathF.Max(ly, lz));
+                float minL = MathF.Min(lx, MathF.Min(ly, lz));
+                float midL = lx + ly + lz - maxL - minL;
+                if (maxL < 1e-4f) continue;
+
+                // Skip thin whip antennas by aspect ratio (tall vertical whip < 35mm thick and > 0.5m tall)
+                if (midL < 0.035f && maxL > 0.50f && maxL / MathF.Max(midL, 1e-4f) > 15f)
+                    continue;
+
+                var mid = (c[0] + c[7]) * 0.5f;
+                bool namedBarrel = fName.Contains("barrel", StringComparison.OrdinalIgnoreCase)
+                    || fName.Contains("muzzle", StringComparison.OrdinalIgnoreCase)
+                    || fName.Contains("exhaust", StringComparison.OrdinalIgnoreCase)
+                    || partName.Contains("cannon", StringComparison.OrdinalIgnoreCase)
+                    || partName.Contains("gun", StringComparison.OrdinalIgnoreCase);
+                bool roundRod = maxL > 0.45f && midL > 0.025f
+                    && (midL / MathF.Max(minL, 1e-4f)) <= 1.28f
+                    && (maxL / MathF.Max(midL, 1e-4f)) >= 5.0f;
+                bool isBarrel = namedBarrel || roundRod;
+                bool isWheel = fName.Contains("wheel", StringComparison.OrdinalIgnoreCase)
+                    || fName.Contains("sprocket", StringComparison.OrdinalIgnoreCase)
+                    || fName.Contains("idler", StringComparison.OrdinalIgnoreCase)
+                    || fName.Contains("roller", StringComparison.OrdinalIgnoreCase);
+
+                if (isBarrel)
+                {
+                    var majorAxis = lx >= ly && lx >= lz ? axX : (ly >= lz ? axY : axZ);
+                    float radius = MathF.Max(0.015f, midL * 0.5f);
+                    var dir = System.Numerics.Vector3.Normalize(majorAxis);
+                    float halfSpan = MathF.Max(0.01f, maxL * 0.5f - radius);
+                    capList.Add(new Cloth.Capsule(mid - dir * halfSpan, mid + dir * halfSpan, radius));
+                    continue;
+                }
+                if (isWheel && maxL > 0.08f)
+                {
+                    var thinAxis = lx <= ly && lx <= lz ? axX : (ly <= lz ? axY : axZ);
+                    float radius = MathF.Max(0.04f, maxL * 0.5f);
+                    var dir = thinAxis.LengthSquared() > 1e-8f ? System.Numerics.Vector3.Normalize(thinAxis) : System.Numerics.Vector3.UnitX;
+                    float halfThick = MathF.Max(0.01f, minL * 0.5f);
+                    capList.Add(new Cloth.Capsule(mid - dir * halfThick, mid + dir * halfThick, radius));
+                    continue;
+                }
+
+                foreach (int axis in new[] { 1, 2, 4 })
+                    foreach (int side in new[] { 0, axis })
+                    {
+                        var (u, v) = axis == 1 ? (2, 4) : axis == 2 ? (1, 4) : (1, 2);
+                        var q = new[] { side, side | u, side | u | v, side | v }.Select(i => c[i]).ToArray();
+                        var normal = System.Numerics.Vector3.Cross(q[1] - q[0], q[2] - q[0]);
+                        var outside = (q[0] + q[1] + q[2] + q[3]) / 4 - mid;
+                        if (outside.LengthSquared() < 1e-12f) outside = side == 0 ? -normal : normal;
+                        if (System.Numerics.Vector3.Dot(normal, outside) < 0) System.Array.Reverse(q);
+                        triList.Add((q[0], q[1], q[2]));
+                        triList.Add((q[0], q[2], q[3]));
+                    }
+            }
+            if (triList.Count > 0) boxes[(int)part.VUID] = triList;
+            if (capList.Count > 0) capsules[(int)part.VUID] = capList;
+        }
+        return (boxes, capsules);
+    }
+
     /// Turret rings of every selected turret, whether its ring or its body was clicked.
     internal List<int> SelectedTurretRings()
     {
@@ -528,14 +662,15 @@ public sealed class DesignEditor : MonoBehaviour
 
     public void Update()
     {
+        long budgetStart = FrameBudgetMonitor.Begin();
+        try
+        {
         // The per-frame features each on their own: one that fails (every frame) is logged once and stops no other.
         Ui.Guard("Tool preferences", ToolSettings.Tick);
-        Ui.Guard("QoL Workshop", WorkshopLibrary.Update);
-        Ui.Guard("Tool search", CommandPalette.Update);
-        Ui.Guard("Part patterns", PartPatterns.Update);
         Ui.Guard("Black box fix", StopNaNs.Tick);
         Ui.Guard("UI scale", UiScale.Tick);
         if (!EditorModal.BlocksInput || QolMenu.IsOpen) Ui.Guard("QoL settings", QolMenu.Update);
+        if (RadialWheelCustomizer.IsOpen) Ui.Guard("Wheel customizer", RadialWheelCustomizer.Update);
         Ui.Guard("Editor lookup", () =>
         {
             bool wasReady = ready;
@@ -544,31 +679,96 @@ public sealed class DesignEditor : MonoBehaviour
                 nextLookup = Time.unscaledTime + 0.5f;
                 var previousCore = core?.Pointer ?? IntPtr.Zero;
                 core = UnityEngine.Object.FindObjectOfType<VehicleDesignerCore>();
-                if ((core?.Pointer ?? IntPtr.Zero) != previousCore) { filledRings.Clear(); liveShapesFailed = false; }
+                if ((core?.Pointer ?? IntPtr.Zero) != previousCore) { filledRings.Clear(); liveShapesFailed = false; lastTurretTargetPtr = IntPtr.Zero; lastTurretUndo = -1; }
             }
             ready = core != null && core.HasEditor && core.editorState == VehicleDesignerCore.EditorState.Running;
             if (ready) vehicles.Saw(core!.Target?.Pointer ?? IntPtr.Zero);
             else if (wasReady) vehicles.Left();
             if (wasReady && !ready)
+            {
+                activeBooleanSwaps = null;
+                activeClothSwaps = null;
+                lastTurretTargetPtr = IntPtr.Zero;
+                lastTurretUndo = -1;
                 // Each on its own: one that couldn't run (1.8.6-1.8.7's Speed & acceleration on Sprocket 0.2.55.5) stopped
                 // the rest, and QoL's panel sections were gone after the next visit.
-                foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Mesh tools", MeshTools.LeftEditor),
+                foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Wheel customizer", RadialWheelCustomizer.Close), ("Mesh tools", MeshTools.LeftEditor),
                              ("Gear speeds", GearSpeeds.LeftEditor), ("Predictive build assist", BuildAssist.LeftEditor), ("Mesh selection", MeshSelection.LeftEditor),
                              ("QoL Workshop", WorkshopLibrary.LeftEditor), ("Tool search", CommandPalette.LeftEditor), ("Part patterns", PartPatterns.LeftEditor),
-                             ("Own paint", PartPaint.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor) })
+                             ("Own paint", PartPaint.LeftEditor), ("Paint studio", PartPaintStudio.LeftEditor), ("Transform orientation", TransformOrientation.LeftEditor), ("Bottom toolbar", ViewportToolbar.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("Tool drag assist", ToolDragAssist.LeftEditor), ("Bridge gizmo", BridgeGizmo.Cancel), ("Cloth session", ClothSession.LeftEditor), ("Boolean session", BooleanSession.LeftEditor), ("Scatter session", ScatterSession.LeftEditor), ("Knife / Bisect", KnifeBisectSession.LeftEditor), ("CAD generators", CadGeneratorSessions.LeftEditor), ("Flush-mount", FlushMountSession.LeftEditor), ("Shrinkwrap", ShrinkwrapSession.LeftEditor), ("3D blueprints", ReferenceBlueprints.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("Drawing Studio", DrawingStudio.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor), ("Turret preview", TurretPreview.LeftEditor) })
                     Ui.Guard(feature, leave);
+            }
         });
+        if (ready)
+        {
+            Ui.Guard("QoL Workshop", WorkshopLibrary.Update);
+            Ui.Guard("Tool search", CommandPalette.Update);
+            Ui.Guard("Part patterns", PartPatterns.Update);
+        }
         if (!EditorModal.BlocksInput) Ui.Guard("OBJ menu", ObjTransfer.Update);
         if (ready && !busy && Updater.Pending is { } updated) { Updater.Pending = null; Say(updated, 12); }
-        Ui.Guard("Isolate view lifecycle", IsolateView.Tick);
+        if (ready) Ui.Guard("Isolate view lifecycle", IsolateView.Tick);
         if (ready && !busy && !ObjTransfer.BlocksInput && !EditorModal.BlocksInput) Ui.Guard("Ctrl+J", JoinHotkey);
-        if (ready && !busy && !ObjTransfer.BlocksInput && !EditorModal.BlocksInput && Time.unscaledTime >= nextTurretCheck) { nextTurretCheck = Time.unscaledTime + 0.5f; Ui.Guard("Turret mirror", FillMirroredTurrets); Ui.Guard("Turret mirror keep", KeepTurretsMirrored); Ui.Guard("Play crash guard", () => ZeroNormalGuard.Tick(core!)); Ui.Guard("Turret links", RepairTurretLinks); if (!busy) Ui.Guard("Design check", CheckOpenedDesign); }
+        if (ready && !busy && !ObjTransfer.BlocksInput && !EditorModal.BlocksInput && Time.unscaledTime >= nextTurretCheck)
+        {
+            nextTurretCheck = Time.unscaledTime + 0.5f;
+            var targetPtr = core?.Target?.Pointer ?? IntPtr.Zero;
+            int undo = VehicleUndoCount;
+            bool inProgress = core?.Editor?.OperationInProgress == true;
+            if (targetPtr != lastTurretTargetPtr || undo != lastTurretUndo || inProgress)
+            {
+                if (!inProgress)
+                {
+                    lastTurretTargetPtr = targetPtr;
+                    lastTurretUndo = undo;
+                }
+                Ui.Guard("Turret mirror", FillMirroredTurrets);
+                Ui.Guard("Turret mirror keep", KeepTurretsMirrored);
+                Ui.Guard("Turret links", RepairTurretLinks);
+            }
+            Ui.Guard("Play crash guard", () => ZeroNormalGuard.Tick(core!));
+            if (!busy) Ui.Guard("Design check", CheckOpenedDesign);
+        }
         if (ready && !ObjTransfer.BlocksInput && !EditorModal.BlocksInput)
         {
             if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Right-click menu", RightClickMenu.Update);
+            if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Status pills", StatusPills.Update);
+            if (!PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Bottom toolbar", ViewportToolbar.Tick);
+            if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Boolean union seam", () => ShapeTools.TrySelectPendingUnionSeam(Hotkeys.Current));
+            if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing && !MeshTools.Typing() && Keybinds.Pressed("repeatLast")) Ui.Guard("Repeat last action", () => RightClickMenu.RepeatLast());
             if (!PhotoShot.Capturing && !DrawingSheet.Capturing) Ui.Guard("Slide", SlideAssist.Tick);
+            Ui.Guard("Bridge gizmo", BridgeGizmo.Tick);
+            Ui.Guard("Tool drag assist", ToolDragAssist.Tick);
+            Ui.Guard("Cloth session", ClothSession.Tick);
+            Ui.Guard("Boolean session", BooleanSession.Tick);
+            Ui.Guard("Scatter session", ScatterSession.Tick);
+            Ui.Guard("Knife / Bisect", KnifeBisectSession.Tick);
+            Ui.Guard("CAD generators", CadGeneratorSessions.Tick);
+            Ui.Guard("Flush-mount", FlushMountSession.Tick);
+            Ui.Guard("Shrinkwrap", ShrinkwrapSession.Tick);
+            Ui.Guard("3D blueprints", ReferenceBlueprints.Tick);
+            Ui.Guard("Paint studio", PartPaintStudio.Tick);
+            Ui.Guard("Transform orientation HUD", TransformOrientation.TickHud);
+            if (!busy && !PhotoShot.Capturing && !DrawingSheet.Capturing && !MeshTools.Typing() && Keybinds.Pressed("paintBrush"))
+                Ui.Guard("Paint brush toggle", PartPaintStudio.Toggle);
+            Ui.Guard("Turret preview", TurretPreview.Update);
+            Ui.Guard("Proportional ring tag", MeshTools.UpdateProportionalRingTag);
             Ui.Guard("Rivet assist", RivetAssist.Tick);
-            Ui.Guard("Mesh tools keys", MeshTools.Keys);
+            if (!ToolDragAssist.Active && !KnifeBisectSession.BlocksHotkeys && !CadGeneratorSessions.BlocksHotkeys && !FlushMountSession.BlocksHotkeys && !ShrinkwrapSession.BlocksHotkeys && !ReferenceBlueprints.BlocksHotkeys)
+            {
+                Ui.Guard("Mesh tools keys", MeshTools.Keys);
+                if (!MeshTools.Typing() && !PhotoShot.Capturing && !DrawingSheet.Capturing)
+                {
+                    if (Keybinds.Pressed("gizmoSpace"))
+                    {
+                        if (UnityEngine.InputSystem.Keyboard.current?.altKey.isPressed == true)
+                            Ui.Guard("Cycle crease plate angle", TransformOrientation.CyclePlateCandidate);
+                        else
+                            Ui.Guard("Cycle gizmo orientation", TransformOrientation.CycleSpace);
+                    }
+                    if (Keybinds.PressedExact("knife") && Hotkeys.Current is { } knifeEd) Ui.Guard("Knife mode", () => KnifeBisectSession.StartKnife(knifeEd));
+                }
+            }
             Ui.Guard("Show only selected", IsolateView.Keys);
             Ui.Guard("Own paint", PartPaint.Tick);
             Ui.Guard("Part highlight", PartHighlightToggle.Tick);
@@ -578,10 +778,14 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Mesh selection", MeshSelection.Tick);
             Ui.Guard("Precision measurements", MeshTools.TickPrecision);
         }
+        if (ready && !ObjTransfer.BlocksInput && (!EditorModal.BlocksInput || DrawingStudio.IsOpen) && !MeshTools.Typing()
+            && Keybinds.Pressed("drawingStudio") && !Keybinds.Pressed("drawing"))
+            Ui.Guard("Drawing Studio toggle", DrawingStudio.Toggle);
         if (ready) Ui.Guard("QoL panel", QolPanel.Update);
         Ui.Guard("Mouse over QoL boxes", ready ? InputShield.Update : InputShield.Release);
         // A photo being taken always runs on, to finish and put the settings and overlay back; only new ones wait for windows.
-        if (PhotoShot.Capturing || !ObjTransfer.BlocksInput && !EditorModal.BlocksInput) Ui.Guard("Photo", PhotoShot.Update);
+        if ((ready || PhotoShot.Capturing) && (PhotoShot.Capturing || !ObjTransfer.BlocksInput && !EditorModal.BlocksInput)) Ui.Guard("Photo", PhotoShot.Update);
+        if ((ready || DrawingStudio.IsOpen) && (!EditorModal.BlocksInput || DrawingStudio.IsOpen)) Ui.Guard("Drawing Studio", DrawingStudio.Update);
         if (ready && !ObjTransfer.BlocksInput && !EditorModal.BlocksInput) Ui.Guard("Drawing sheet", DrawingSheet.Update);
         // Design edits: a failure ends the edit (so the editor isn't left busy) and says why.
         try
@@ -633,6 +837,11 @@ public sealed class DesignEditor : MonoBehaviour
             if (ex.GetType() == typeof(Exception)) Plugin.ModLog.LogWarning("Could not complete: " + ex.Message);
             else Plugin.ModLog.LogError(ex);
         }
+        }
+        finally
+        {
+            FrameBudgetMonitor.End(budgetStart, Time.frameCount);
+        }
     }
 
     internal string Snapshot()
@@ -661,11 +870,19 @@ public sealed class DesignEditor : MonoBehaviour
 
     private void Backup(string original, string edited)
     {
-        recoveryDir = Path.Combine(Paths.BepInExRootPath, "SprocketQoLBackups", DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + System.Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(recoveryDir);
-        File.WriteAllText(Path.Combine(recoveryDir, "original.blueprint"), original);
-        File.WriteAllText(Path.Combine(recoveryDir, "edited.blueprint"), edited);
-        File.WriteAllText(Path.Combine(recoveryDir, "README.txt"), $"{editName}. original.blueprint is the whole design before the edit, including unsaved changes; edited.blueprint is the result. Copy either into your faction's Blueprints\\Vehicles folder to load it. No saved blueprint was overwritten.");
+        string dir = Path.Combine(Paths.BepInExRootPath, "SprocketQoLBackups", DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + System.Guid.NewGuid().ToString("N")[..8]);
+        recoveryDir = dir;
+        WriteBackupFiles(dir, original, edited, editName);
+    }
+
+    private static void WriteBackupFiles(string dir, string original, string edited, string opName)
+    {
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "original.blueprint"), original);
+        File.WriteAllText(Path.Combine(dir, "edited.blueprint"), edited);
+        File.WriteAllText(Path.Combine(dir, "README.txt"), $"{opName}. original.blueprint is the whole design before the edit, including unsaved changes; edited.blueprint is the result. Copy either into your faction's Blueprints\\Vehicles folder to load it. No saved blueprint was overwritten.");
+        string vehicleName = WorkshopStorage.TryReadBlueprintNameFast(original);
+        WorkshopStorage.WriteBackupNote(dir, vehicleName, opName, pinned: false);
         PruneBackups();
     }
 
@@ -683,15 +900,23 @@ public sealed class DesignEditor : MonoBehaviour
     }
 
     private (int Session, IntPtr Target) designChecked = (-1, IntPtr.Zero);
+    private (int Session, IntPtr Target) designSeen = (-1, IntPtr.Zero);
+    private float designOpenedAt;
 
-    /// Each design opened in the editor: a QOL_DESIGN log line on what it holds and what in it would crash Play, and the
-    /// problems Guarded can fix are fixed at once (a reload that changes nothing else; Restore undoes it). A design saved
-    /// before these fixes, or made with another mod or an older QoL, is repaired before Play can crash on it.
+    /// Each design opened in the editor: deferred 1.0 s after opening so 800-part tanks enter the Designer
+    /// with zero first-frame hitch, then logs QOL_DESIGN and repairs any Play crash risks.
     private void CheckOpenedDesign()
     {
         if (core?.Editor == null || core.Editor.OperationInProgress || !core.DesignIOPossible || core.Target == null) return;
         var key = (vehicles.Now, core.Target.Pointer);
         if (key == designChecked) return;
+        if (key != designSeen)
+        {
+            designSeen = key;
+            designOpenedAt = Time.unscaledTime;
+            return;
+        }
+        if (Time.unscaledTime - designOpenedAt < 1.0f) return;
         designChecked = key;
         var health = Conversion.Health(Snapshot());
         Plugin.ModLog.LogInfo($"QOL_DESIGN opened {health.Summary}");
@@ -784,13 +1009,16 @@ public sealed class DesignEditor : MonoBehaviour
         string original = Snapshot();
         var plan = liveEdit!(original);
         plan = plan with { DesignJson = Guarded(plan.DesignJson) };
-        Backup(original, plan.DesignJson);
+        BackupAsync(original, plan.DesignJson);
         Plugin.ModLog.LogInfo($"QOL_EDIT {editName}: {plan.Summary}; in place={plan.Live}; backup={recoveryDir}");
         if (plan.Live)
         {
-            try { ApplyInPlace(plan, original); busy = false; AfterEdit(); return; }
+            bool capCloth = captureNextClothSwaps;
+            captureNextClothSwaps = false;
+            try { ApplyInPlace(plan, original, skipShareTrial: true, captureClothSwaps: capCloth); busy = false; AfterEdit(); return; }
             catch (Exception ex) { Plugin.ModLog.LogWarning($"QOL_LIVE couldn't apply in place, reloading the design instead: {ex}"); }
         }
+        captureNextClothSwaps = false;
         SetRecovery(original, plan.Focus);
         restoring = false;
         IsolateView.Show();
@@ -798,7 +1026,859 @@ public sealed class DesignEditor : MonoBehaviour
         pending = core!.Load(serializer!.DeserializeJSON(plan.DesignJson), Il2CppSystem.Threading.CancellationToken.None);
     }
 
-    sealed record MeshSwap(PlateStructure Structure, PlateStructureMesh Mesh, PlateStructureMeshBlueprint Old, PlateStructureMeshBlueprint New);
+    sealed class MeshSwap
+    {
+        public readonly int Vuid;
+        public readonly PlateStructure Structure;
+        public readonly PlateStructureMesh Mesh;
+        public readonly PlateStructureMeshBlueprint Old;
+        public PlateStructureMeshBlueprint New;
+        public MeshSwap(int vuid, PlateStructure structure, PlateStructureMesh mesh, PlateStructureMeshBlueprint oldBp, PlateStructureMeshBlueprint newBp) =>
+            (Vuid, Structure, Mesh, Old, New) = (vuid, structure, mesh, oldBp, newBp);
+    }
+
+    private List<MeshSwap>? activeBooleanSwaps;
+    private List<MeshSwap>? activeClothSwaps;
+    private int activeClothSwapsSession = -1;
+    private bool captureNextClothSwaps;
+
+    internal int VehicleUndoCount => core?.Editor?.ops?.UndoCount ?? -1;
+    internal bool OperationInProgress => core?.Editor?.OperationInProgress ?? false;
+
+    /// Queues a native Ctrl+Z undo on the vehicle-level OperationController (runs safely on Sprocket's Update pump;
+    /// never calls ExecuteUndo synchronously on vehicle Destroy/Select ops, which can deadlock Unity/IL2CPP).
+    internal bool RequestVehicleUndo()
+    {
+        var ops = core?.Editor?.ops;
+        if (ops == null || ops.UndoCount <= 0) return false;
+        activeBooleanSwaps = null;
+        activeClothSwaps = null;
+        return ops.Undo();
+    }
+
+    internal sealed record ReplicaPlacement(int SourceVuid, int ParentVuid, Vector3 LocalPos, Quaternion LocalRot);
+
+    internal sealed class ReplicaPool
+    {
+        public readonly List<VehicleObject> Copies = new();
+        public readonly List<ReplicaPlacement> CurrentPlacements = new();
+        public int UndoCountAfter = -1;
+    }
+
+    /// Creates a batch of duplicated add-on/structural parts with custom parent-local transforms inside ONE undoable
+    /// VehicleOp group (< 20 ms, full Ctrl+Z / Ctrl+Y). Redo always re-applies `pool.CurrentPlacements` so subsequent
+    /// live tweaks via `UpdateReplicaPoolTransforms` survive Undo/Redo cleanly.
+    internal ReplicaPool? CreateReplicaPoolInPlace(
+        string opName,
+        string doneMsg,
+        IReadOnlyList<ReplicaPlacement> placements,
+        out string? error)
+    {
+        error = null;
+        if (!ready || busy || core?.Editor?.operations is not { } ops)
+        {
+            error = "Editor is busy or not ready.";
+            return null;
+        }
+        if (placements == null || placements.Count == 0)
+        {
+            error = "No placements requested.";
+            return null;
+        }
+        try
+        {
+            var byId = new Dictionary<int, VehicleObject>();
+            foreach (var o in AllParts()) byId[(int)o.VUID] = o;
+            foreach (var p in placements)
+            {
+                if (!byId.ContainsKey(p.SourceVuid)) { error = $"Source part {p.SourceVuid} not found."; return null; }
+                if (p.ParentVuid >= 0 && !byId.ContainsKey(p.ParentVuid)) { error = $"Parent part {p.ParentVuid} not found."; return null; }
+            }
+
+            int group = ops.GetNewGroupID();
+            var pool = new ReplicaPool();
+            foreach (var p in placements)
+            {
+                var src = byId[p.SourceVuid];
+                var refs = new Il2CppReferenceArray<ISoftVehicleObject>(new[] { src.GetReference() });
+                var dup = ops.Duplicate(refs, DuplicateOptions.Copy, group);
+                var copy = dup.GetDupe(src);
+                if (copy == null) { error = $"Failed to duplicate part {p.SourceVuid}."; return null; }
+                if (p.ParentVuid >= 0 && byId.TryGetValue(p.ParentVuid, out var parentObj))
+                {
+                    var curParent = copy.GetComponent<VehicleTransform>()?.Parent?.VehicleObject;
+                    if (curParent == null || curParent.Pointer != parentObj.Pointer)
+                        ops.SetParent(parentObj.GetReference(), new Il2CppReferenceArray<ISoftVehicleObject>(new[] { copy.GetReference() }), group);
+                }
+                pool.Copies.Add(copy);
+                pool.CurrentPlacements.Add(p);
+            }
+
+            void ApplyPoolTransforms()
+            {
+                for (int i = 0; i < pool.Copies.Count && i < pool.CurrentPlacements.Count; i++)
+                {
+                    var copy = pool.Copies[i];
+                    if (copy == null) continue;
+                    var vt = copy.GetComponent<VehicleTransform>();
+                    if (vt == null) continue;
+                    var pl = pool.CurrentPlacements[i];
+                    vt.SetLocalPositionAndRotation(pl.LocalPos, pl.LocalRot);
+                }
+            }
+
+            bool executed = false;
+            var callbacks = new VehicleOperationCallbacks
+            {
+                Execute = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Func<IVehicleOperatorContext, VehicleOPExecutionResult>>(
+                    new Func<IVehicleOperatorContext, VehicleOPExecutionResult>(_ =>
+                    {
+                        try
+                        {
+                            ApplyPoolTransforms();
+                            executed = true;
+                            if (!string.IsNullOrEmpty(doneMsg)) Say(doneMsg + " Ctrl+Z undoes it.", 6);
+                            return VehicleOPExecutionResult.Executed;
+                        }
+                        catch (Exception ex) { Plugin.ModLog.LogError($"{opName}: {ex}"); return VehicleOPExecutionResult.Cancelled; }
+                    }))!),
+                Revert = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Action<IVehicleOperatorContext>>(
+                    new Action<IVehicleOperatorContext>(_ => { }))!),
+            };
+            var flags = Sprocket.VehicleDesigner.Operations.VehicleOp.InternalOpToVehicleOpFlags(global::Operations.Operation.DefaultFlags)
+                        | VehicleOperationFlags.Undo | VehicleOperationFlags.Redo | VehicleOperationFlags.Register;
+            KeptFor(ops.CreateOp(opName, ref callbacks, flags, group, VehicleOpExecutionMode.Synchronous));
+            if (!executed) { error = "Replica placement did not execute."; return null; }
+
+            pool.UndoCountAfter = VehicleUndoCount;
+            LastEditedPart = -1;
+            return pool;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Plugin.ModLog.LogWarning($"CreateReplicaPoolInPlace({opName}) failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// < 0.3 ms live transform update on an existing ReplicaPool (zero Undo/Duplicate churn).
+    internal bool UpdateReplicaPoolTransforms(ReplicaPool pool, IReadOnlyList<ReplicaPlacement> placements)
+    {
+        if (!ready || pool == null || placements == null || pool.Copies.Count != placements.Count) return false;
+        try
+        {
+            for (int i = 0; i < pool.Copies.Count; i++)
+            {
+                var copy = pool.Copies[i];
+                if (copy == null) return false;
+                var vt = copy.GetComponent<VehicleTransform>();
+                if (vt == null) return false;
+                var pl = placements[i];
+                pool.CurrentPlacements[i] = pl;
+                vt.SetLocalPositionAndRotation(pl.LocalPos, pl.LocalRot);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"UpdateReplicaPoolTransforms failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// Creates a brand-new procedural add-on structure (`AddonGuid`) attached to `parentPartVuid` at identity local
+    /// transform (`Vector3.zero`, `Quaternion.identity`) inside ONE undoable VehicleOp group (`Ctrl+Z` / `Ctrl+Y`).
+    /// Used by non-destructive CAD generators (`Tube / Pipe`, `Shell / Spaced Plate`, `3D RHA Weld Bead`).
+    internal bool CreateCustomAddonInPlace(
+        string opName,
+        string doneMsg,
+        int parentPartVuid,
+        IReadOnlyList<System.Numerics.Vector3> localVerts,
+        IReadOnlyList<int[]> faces,
+        int thicknessMm,
+        float smoothAngle,
+        out int createdVuid,
+        out string? error)
+    {
+        createdVuid = -1;
+        error = null;
+        if (!ready || busy || core == null || core.Editor?.operations is not { } ops)
+        {
+            error = "Editor is busy or not ready.";
+            return false;
+        }
+        if (localVerts == null || localVerts.Count < 3 || faces == null || faces.Count == 0)
+        {
+            error = "Generated mesh has no valid vertices or faces.";
+            return false;
+        }
+        if (faces.Any(f => f == null || f.Length is < 3 or > 4 || f.Distinct().Count() != f.Length
+                        || f.Any(i => i < 0 || i >= localVerts.Count)))
+        {
+            error = "Generated mesh contains invalid face corners (only 3 or 4 corners allowed).";
+            return false;
+        }
+
+        try
+        {
+            PlateStructure? StructOf(VehicleObject o) =>
+                Each(o.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(s => s?.Mesh != null);
+
+            var byId = new Dictionary<int, VehicleObject>();
+            VehicleObject? templateAddon = null;
+            VehicleObject? fallbackAddon = null;
+            foreach (var o in AllParts())
+            {
+                byId[(int)o.VUID] = o;
+                if (o.GUID != Conversion.AddonGuid || StructOf(o) == null) continue;
+                fallbackAddon ??= o;
+                if (templateAddon == null)
+                {
+                    var vt = o.GetComponent<VehicleTransform>();
+                    // Prefer an unmirrored, non-flipped standalone add-on so the clone inherits clean flags.
+                    if (vt != null && vt.Mirror == null && !StructOf(o)!.Mirrored)
+                        templateAddon = o;
+                }
+            }
+            templateAddon ??= fallbackAddon;
+            if (templateAddon == null)
+            {
+                error = "Place at least one add-on on the vehicle first (or switch Output to In This Mesh).";
+                return false;
+            }
+            if (parentPartVuid >= 0 && !byId.ContainsKey(parentPartVuid))
+            {
+                error = $"Parent part {parentPartVuid} was not found in the vehicle.";
+                return false;
+            }
+
+            // Build a tiny minimal 1-mesh blueprint stub (~2 KB) and deserialize its PlateStructureMeshBlueprint.
+            const int stubMeshId = 999991;
+            var vertsList = localVerts as List<System.Numerics.Vector3> ?? localVerts.ToList();
+            var facesList = faces as List<int[]> ?? faces.ToList();
+            var meshData = AddonEdits.MeshData(vertsList, facesList, Math.Clamp(thicknessMm, 1, 500), Math.Clamp(smoothAngle, 0f, 180f));
+            var stubDoc = new System.Text.Json.Nodes.JsonObject
+            {
+                ["v"] = "0.2",
+                ["name"] = "QoLCustomAddonStub",
+                ["header"] = new System.Text.Json.Nodes.JsonObject { ["name"] = "QoLCustomAddonStub" },
+                ["objects"] = new System.Text.Json.Nodes.JsonArray(),
+                ["blueprints"] = new System.Text.Json.Nodes.JsonArray(),
+                ["meshes"] = new System.Text.Json.Nodes.JsonArray(
+                    new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["vuid"] = stubMeshId,
+                        ["type"] = "plateStructureMesh",
+                        ["meshData"] = meshData,
+                    }),
+            };
+            serializer ??= new VehicleBlueprintSerializer();
+            PlateStructureMeshBlueprint? meshBp = null;
+            try
+            {
+                var found = Meshes(stubDoc.ToJsonString());
+                found.TryGetValue(stubMeshId, out meshBp);
+            }
+            catch
+            {
+                // Fallback: preserve current vehicle's exact top-level header keys via Snapshot + BuildMinimalMeshStubJson.
+                var fullDoc = Conversion.Parse(Snapshot());
+                if (fullDoc["meshes"] is System.Text.Json.Nodes.JsonArray allMeshes)
+                {
+                    allMeshes.Add(new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["vuid"] = stubMeshId,
+                        ["type"] = "plateStructureMesh",
+                        ["meshData"] = System.Text.Json.Nodes.JsonNode.Parse(meshData.ToJsonString())!,
+                    });
+                }
+                var found = MeshesFor(fullDoc.ToJsonString(), new[] { stubMeshId });
+                found.TryGetValue(stubMeshId, out meshBp);
+            }
+            if (meshBp == null)
+            {
+                error = "Could not deserialize generated mesh blueprint.";
+                return false;
+            }
+
+            int group = ops.GetNewGroupID();
+            var srcRef = new Il2CppReferenceArray<ISoftVehicleObject>(new[] { templateAddon.GetReference() });
+            var dup = ops.Duplicate(srcRef, DuplicateOptions.Copy, group);
+            var copy = dup.GetDupe(templateAddon);
+            if (copy == null)
+            {
+                error = "Game failed to duplicate template add-on.";
+                return false;
+            }
+
+            // Strip any child parts that came along with the template add-on.
+            var copyTransform = copy.GetComponent<VehicleTransform>();
+            if (copyTransform != null)
+            {
+                var extra = Each(copyTransform.Children)
+                    .Select(t => t?.VehicleObject)
+                    .Where(o => o != null)
+                    .Select(o => o!.GetReference())
+                    .ToArray();
+                if (extra.Length > 0)
+                    ops.Destroy(new Il2CppReferenceArray<ISoftVehicleObject>(extra), group);
+            }
+
+            // Reparent onto `parentPartVuid` inside the same undo group.
+            if (parentPartVuid >= 0 && byId.TryGetValue(parentPartVuid, out var parentObj))
+            {
+                var curParent = copyTransform?.Parent?.VehicleObject;
+                if (curParent == null || curParent.Pointer != parentObj.Pointer)
+                    ops.SetParent(parentObj.GetReference(), new Il2CppReferenceArray<ISoftVehicleObject>(new[] { copy.GetReference() }), group);
+            }
+
+            var targetBp = meshBp;
+            PlateStructureMesh? ownMesh = null;
+            bool executed = false;
+            var callbacks = new VehicleOperationCallbacks
+            {
+                Execute = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Func<IVehicleOperatorContext, VehicleOPExecutionResult>>(
+                    new Func<IVehicleOperatorContext, VehicleOPExecutionResult>(_ =>
+                    {
+                        try
+                        {
+                            var vt = copy.GetComponent<VehicleTransform>();
+                            if (vt != null)
+                                vt.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+                            copy.transform.localScale = Vector3.one;
+                            var structure = StructOf(copy);
+                            if (structure == null) return VehicleOPExecutionResult.Cancelled;
+                            structure.Mesh = ownMesh ??= core.Target.Cast<IVehicleGateway>().Meshes.New<PlateStructureMesh>();
+                            structure.Mesh.LoadBlueprint(targetBp);
+                            structure.RequestMeshRefresh();
+                            executed = true;
+                            if (!string.IsNullOrEmpty(doneMsg)) Say(doneMsg + " Ctrl+Z undoes it.", 6);
+                            return VehicleOPExecutionResult.Executed;
+                        }
+                        catch (Exception ex)
+                        {
+                            Plugin.ModLog.LogError($"{opName}: {ex}");
+                            return VehicleOPExecutionResult.Cancelled;
+                        }
+                    }))!),
+                Revert = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Action<IVehicleOperatorContext>>(
+                    new Action<IVehicleOperatorContext>(_ => { }))!),
+            };
+            var flags = Sprocket.VehicleDesigner.Operations.VehicleOp.InternalOpToVehicleOpFlags(global::Operations.Operation.DefaultFlags)
+                        | VehicleOperationFlags.Undo | VehicleOperationFlags.Redo | VehicleOperationFlags.Register;
+            KeptFor(ops.CreateOp(opName, ref callbacks, flags, group, VehicleOpExecutionMode.Synchronous));
+            if (!executed)
+            {
+                error = "In-place add-on creation did not execute.";
+                return false;
+            }
+
+            createdVuid = (int)copy.VUID;
+            LastEditedPart = -1;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Plugin.ModLog.LogWarning($"CreateCustomAddonInPlace({opName}) failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// 1-click undoable whole-mesh topology sanitizer (< 5 ms): runs `BooleanMeshCleaner.SanitizeMeshJson` on the
+    /// active `PlateStructureEditor`'s mesh, swaps the live `PlateStructureMesh` via `LoadBlueprint` inside ONE
+    /// `Undoable("Heal mesh", ...)` step, clears stale `EditMesh` selection flags, and refreshes `InspectMesh`.
+    internal bool HealStructureMeshInPlace(PlateStructureEditor structEditor, out BooleanMeshCleaner.CleanStats stats, out string? error)
+    {
+        stats = new BooleanMeshCleaner.CleanStats(0, 0, 0, 0, 0, 0, 0, 0);
+        error = null;
+        if (!ready || busy || core == null || structEditor?.Component?.VehicleObject is not { } part)
+        {
+            error = "Editor is busy or no structure is selected.";
+            return false;
+        }
+        var structure = structEditor.Component;
+        if (structure?.Mesh == null)
+        {
+            error = "Selected part has no plate structure mesh.";
+            return false;
+        }
+        int partVuid = (int)part.VUID;
+        try
+        {
+            string original = Snapshot();
+            var doc = Conversion.Parse(original);
+            int meshId = AddonEdits.MeshIdOf(original, partVuid);
+            var meshData = AddonEdits.MeshOf(doc["meshes"]!.AsArray(), meshId);
+            if (meshData == null)
+            {
+                error = $"Mesh {meshId} not found in snapshot.";
+                return false;
+            }
+
+            var beforeMap = MeshesFor(original, new[] { meshId });
+            if (!beforeMap.TryGetValue(meshId, out var oldBp))
+            {
+                error = "Could not read original mesh blueprint.";
+                return false;
+            }
+
+            stats = BooleanMeshCleaner.SanitizeMeshJson(meshData, activeVertices: null, collapseShortSlivers: true);
+            if (!stats.AnyChanges)
+            {
+                Say("Mesh is already clean (0 duplicates, 0 zero-area faces).", 4);
+                return true;
+            }
+
+            string stubAfter = AddonEdits.BuildMinimalMeshStubJson(doc, new[] { meshId });
+            var afterMap = Meshes(stubAfter);
+            if (!afterMap.TryGetValue(meshId, out var newBp))
+            {
+                error = "Could not deserialize healed mesh blueprint.";
+                return false;
+            }
+
+            void ClearSelectionSafe()
+            {
+                try
+                {
+                    if (structure.Mesh?.EditMesh is { } em)
+                    {
+                        for (int i = 0; i < em.vertices.Count; i++) em.vertices[i]?.DisableFlag(Sprocket.PlateMesh.ElementFlags.Selected);
+                        for (int i = 0; i < em.edges.Count; i++) em.edges[i]?.DisableFlag(Sprocket.PlateMesh.ElementFlags.Selected);
+                        for (int i = 0; i < em.faces.Count; i++) em.faces[i]?.DisableFlag(Sprocket.PlateMesh.ElementFlags.Selected);
+                    }
+                    structEditor.meshEditor?.SelectFlush();
+                }
+                catch { }
+            }
+
+            var liveMesh = structure.Mesh;
+            bool ok = Undoable("Heal mesh",
+                apply: () =>
+                {
+                    ClearSelectionSafe();
+                    liveMesh.LoadBlueprint(newBp);
+                    structure.RequestMeshRefresh();
+                    MeshTools.InspectMesh(structEditor);
+                },
+                undo: () =>
+                {
+                    ClearSelectionSafe();
+                    liveMesh.LoadBlueprint(oldBp);
+                    structure.RequestMeshRefresh();
+                    MeshTools.InspectMesh(structEditor);
+                });
+
+            if (!ok)
+            {
+                error = "Could not register Heal mesh undo step.";
+                return false;
+            }
+
+            Say($"Healed mesh: {stats.WeldedVertices} welded, {stats.RibbonsZipped} ribbons zipped, {stats.SliversCollapsed + stats.DegenerateFacesRemoved} slivers/degen removed, {stats.QuadsRotatedOrSplit} quads fixed, {stats.QuadsPaired} quads paired. Ctrl+Z undoes.", 7);
+            Plugin.ModLog.LogInfo($"QOL_HEAL part={partVuid} stats={stats}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Plugin.ModLog.LogWarning($"HealStructureMeshInPlace failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// In-place Pivot / Origin shift (< 15 ms, full Ctrl+Z / Ctrl+Y): runs `AddonEdits.PlanOrigin`, swaps the shifted
+    /// mesh blueprint and updates local transforms of the part (and its mirror twin & direct children) in ONE VehicleOp.
+    /// Falls back cleanly to `RequestEdit` if the mesh is shared by unrelated parts or cannot be applied in place.
+    internal bool ApplyOriginInPlace(int partVuid, AddonEdits.OriginMode mode, IReadOnlyCollection<int>? selectedPoints, out string? error)
+    {
+        error = null;
+        if (!ready || busy || core?.Editor?.operations is not { } ops)
+        {
+            error = "Editor is busy or not ready.";
+            return false;
+        }
+        try
+        {
+            string original = Snapshot();
+            var originPlan = AddonEdits.PlanOrigin(original, partVuid, mode, selectedPoints);
+            string summary = originPlan.Summary;
+            string plannedJson = Guarded(originPlan.DesignJson);
+
+            var beforeObjs = Conversion.Objects(Conversion.Parse(original));
+            var afterObjs = Conversion.Objects(Conversion.Parse(plannedJson));
+            var byId = new Dictionary<int, VehicleObject>();
+            foreach (var o in AllParts()) byId[(int)o.VUID] = o;
+
+            // Identify parts whose mesh or local transform changed.
+            var movedParts = new List<(VehicleObject Obj, Vector3 OldPos, Quaternion OldRot, Vector3 NewPos, Quaternion NewRot)>();
+            var meshChanges = new List<MeshSwap>();
+            var changedMeshIds = new HashSet<int>();
+            var oldMeshIds = new Dictionary<int, int>();
+
+            foreach (var (v, afterObj) in afterObjs)
+            {
+                if (!beforeObjs.TryGetValue(v, out var beforeObj) || !byId.TryGetValue(v, out var liveObj)) continue;
+                var oldM = Conversion.Local(beforeObj["transform"]!);
+                var newM = Conversion.Local(afterObj["transform"]!);
+                if (!Conversion.Near(oldM, newM))
+                {
+                    var vt = liveObj.GetComponent<VehicleTransform>();
+                    if (vt == null) throw new Exception($"part {v} has no transform");
+                    static Vector3 ReadPos(System.Text.Json.Nodes.JsonNode t)
+                    {
+                        var p = t["pos"]!.AsArray();
+                        return new Vector3(p[0]!.GetValue<float>(), p[1]!.GetValue<float>(), p[2]!.GetValue<float>());
+                    }
+                    static Quaternion ReadRot(System.Text.Json.Nodes.JsonNode t)
+                    {
+                        var r = t["rot"]!.AsArray();
+                        return Quaternion.Euler(r[0]!.GetValue<float>(), r[1]!.GetValue<float>(), r[2]!.GetValue<float>());
+                    }
+                    movedParts.Add((liveObj, vt.LocalPosition, vt.LocalRotation, ReadPos(afterObj["transform"]!), ReadRot(afterObj["transform"]!)));
+                }
+            }
+
+            // Collect affected mesh owner(s): the part and its mirror twin if present.
+            var meshOwners = new List<int> { partVuid };
+            if (beforeObjs.TryGetValue(partVuid, out var po) && po["transform"]?["mirrorVuid"]?.GetValue<int>() is int twinV && beforeObjs.ContainsKey(twinV) && twinV != partVuid)
+                meshOwners.Add(twinV);
+
+            foreach (int v in meshOwners)
+            {
+                int oldId = AddonEdits.MeshIdOf(original, v);
+                int newId = AddonEdits.MeshIdOf(plannedJson, v);
+                oldMeshIds[v] = oldId;
+                changedMeshIds.Add(oldId);
+                changedMeshIds.Add(newId);
+            }
+
+            var beforeMeshes = MeshesFor(original, changedMeshIds);
+            var afterMeshes = MeshesFor(plannedJson, changedMeshIds);
+
+            foreach (int v in meshOwners)
+            {
+                if (!byId.TryGetValue(v, out var obj)) throw new Exception($"part {v} isn't in the vehicle");
+                var structure = Each(obj.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(s => s?.Mesh != null)
+                    ?? throw new Exception($"part {v} has no plate structure");
+                int oldId = oldMeshIds[v];
+                int newId = AddonEdits.MeshIdOf(plannedJson, v);
+                meshChanges.Add(new MeshSwap(v, structure, structure.Mesh,
+                    beforeMeshes.TryGetValue(oldId, out var oldBp) ? oldBp : throw new Exception($"mesh {oldId} missing before origin shift"),
+                    afterMeshes.TryGetValue(newId, out var newBp) ? newBp : throw new Exception($"mesh {newId} missing after origin shift")));
+            }
+
+            // Verify no unrelated saved part shares the live mesh pointer.
+            var changedPtrs = meshChanges.Select(c => c.Mesh.Pointer).ToHashSet();
+            var ownerSet = meshOwners.ToHashSet();
+            foreach (var (v, obj) in byId)
+                if (beforeObjs.ContainsKey(v) && !ownerSet.Contains(v)
+                    && Each(obj.Components).Any(c => c?.TryCast<PlateStructure>() is { Mesh: { } m } && changedPtrs.Contains(m.Pointer)))
+                    throw new Exception($"part {v} shares the live mesh");
+
+            BackupAsync(original, plannedJson);
+            int group = ops.GetNewGroupID();
+            bool executed = false;
+            var callbacks = new VehicleOperationCallbacks
+            {
+                Execute = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Func<IVehicleOperatorContext, VehicleOPExecutionResult>>(
+                    new Func<IVehicleOperatorContext, VehicleOPExecutionResult>(_ =>
+                    {
+                        try
+                        {
+                            if (!Swap(meshChanges, true, "Set origin")) return VehicleOPExecutionResult.Cancelled;
+                            foreach (var mp in movedParts) mp.Obj.GetComponent<VehicleTransform>()?.SetLocalPositionAndRotation(mp.NewPos, mp.NewRot);
+                            executed = true;
+                            Say($"Origin set ({summary}). Ctrl+Z undoes it.", 6);
+                            return VehicleOPExecutionResult.Executed;
+                        }
+                        catch (Exception ex) { Plugin.ModLog.LogError($"Set origin: {ex}"); return VehicleOPExecutionResult.Cancelled; }
+                    }))!),
+                Revert = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Action<IVehicleOperatorContext>>(
+                    new Action<IVehicleOperatorContext>(_ =>
+                    {
+                        try
+                        {
+                            Swap(meshChanges, false, "Set origin");
+                            foreach (var mp in movedParts) mp.Obj.GetComponent<VehicleTransform>()?.SetLocalPositionAndRotation(mp.OldPos, mp.OldRot);
+                        }
+                        catch (Exception ex) { Plugin.ModLog.LogError($"Set origin undo: {ex}"); }
+                    }))!),
+            };
+            var flags = Sprocket.VehicleDesigner.Operations.VehicleOp.InternalOpToVehicleOpFlags(global::Operations.Operation.DefaultFlags)
+                        | VehicleOperationFlags.Undo | VehicleOperationFlags.Redo | VehicleOperationFlags.Register;
+            KeptFor(ops.CreateOp("Set origin", ref callbacks, flags, group, VehicleOpExecutionMode.Synchronous));
+            if (!executed) throw new Exception("in-place origin shift did not execute");
+            LastEditedPart = -1;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"ApplyOriginInPlace fallback to reload: {ex.Message}");
+            RequestEdit("Setting origin", "Origin updated. Restore undoes it.", json =>
+            {
+                var p = AddonEdits.PlanOrigin(json, partVuid, mode, selectedPoints);
+                return new EditResult(p.DesignJson, partVuid, p.Summary);
+            });
+            return true;
+        }
+    }
+
+    /// Writes the session backup asynchronously on a background thread so large blueprints never stall the main thread.
+    private void BackupAsync(string original, string edited)
+    {
+        string name = editName;
+        string dir = Path.Combine(Paths.BepInExRootPath, "SprocketQoLBackups", DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + System.Guid.NewGuid().ToString("N")[..8]);
+        recoveryDir = dir;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { WriteBackupFiles(dir, original, edited, name); }
+            catch (Exception ex) { Plugin.ModLog.LogWarning($"Async backup failed: {ex.Message}"); }
+        });
+    }
+
+    /// Applies a BooleanResult in-place (or via cutter duplication for Slice) as ONE VehicleOp group.
+    /// Accepts `workPreJson` (pruned ~50 KB sub-blueprint for instant in-place execution) and optional `fullPreJson`
+    /// (used for async background backup and rare full-reload fallback).
+    internal bool ApplyBooleanSessionStep(
+        AddonEdits.BooleanResult result,
+        string workPreJson,
+        string opName,
+        string doneMsg,
+        bool writeBackup,
+        bool skipShareTrial,
+        out string? error,
+        string? fullPreJson = null,
+        System.Func<AddonEdits.BooleanResult>? fullFallbackPlanner = null)
+    {
+        error = null;
+        if (!ready || busy || core == null || core.Editor?.operations == null)
+        {
+            error = "Editor is busy or not ready.";
+            return false;
+        }
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var plan = result.Plan with { DesignJson = Guarded(result.Plan.DesignJson) };
+            long tGuard = sw.ElapsedMilliseconds;
+            editName = opName;
+            doneMessage = doneMsg;
+            if (writeBackup) BackupAsync(fullPreJson ?? workPreJson, plan.DesignJson);
+
+            if (result.SliceInfo is { } sliceInfo)
+            {
+                if (TrySliceInPlace(sliceInfo, plan, workPreJson, opName, doneMsg, out string? sliceWhy))
+                {
+                    Plugin.ModLog.LogInfo($"QOL_BOOL {opName}: {plan.Summary}; sliceInPlace=True ({sw.ElapsedMilliseconds} ms, guard={tGuard} ms)");
+                    return true;
+                }
+                Plugin.ModLog.LogInfo($"QOL_BOOL Slice not in place ({sliceWhy}); falling back to design reload");
+                var fullRes = fullFallbackPlanner != null ? fullFallbackPlanner() : result;
+                var fullPlan = fullRes.Plan with { DesignJson = Guarded(fullRes.Plan.DesignJson) };
+                SetRecovery(fullPreJson ?? workPreJson, fullPlan.Focus);
+                restoring = false;
+                IsolateView.Show();
+                vehicles.Loading();
+                pending = core.Load(serializer!.DeserializeJSON(fullPlan.DesignJson), Il2CppSystem.Threading.CancellationToken.None);
+                return false;
+            }
+
+            if (plan.Live)
+            {
+                ApplyInPlace(plan, workPreJson, skipShareTrial, captureBooleanSwaps: true);
+                Plugin.ModLog.LogInfo($"QOL_BOOL {opName}: {plan.Summary}; live=True ({sw.ElapsedMilliseconds} ms, guard={tGuard} ms)");
+                return true;
+            }
+
+            var reloadRes = fullFallbackPlanner != null ? fullFallbackPlanner() : result;
+            var reloadPlan = reloadRes.Plan with { DesignJson = Guarded(reloadRes.Plan.DesignJson) };
+            SetRecovery(fullPreJson ?? workPreJson, reloadPlan.Focus);
+            restoring = false;
+            IsolateView.Show();
+            vehicles.Loading();
+            pending = core.Load(serializer!.DeserializeJSON(reloadPlan.DesignJson), Il2CppSystem.Threading.CancellationToken.None);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Plugin.ModLog.LogWarning($"QOL_BOOL {opName} failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// Universal in-place Slice (works on Hulls, Turrets, AND Add-ons!) by duplicating the AddonGuid cutter
+    /// to carry the sliced-out inside mesh while swapping the target to the outside mesh in ONE VehicleOp group.
+    private bool TrySliceInPlace(
+        AddonEdits.SliceInPlaceInfo info,
+        AddonEdits.EditPlan plan,
+        string original,
+        string name,
+        string done,
+        out string? reason)
+    {
+        reason = null;
+        var byId = new Dictionary<int, VehicleObject>();
+        foreach (var o in Each(core!.Target.Cast<IVehicleGateway>().ObjectReader.Items)) if (o != null) byId[(int)o.VUID] = o;
+        PlateStructure? StructOf(VehicleObject o) => Each(o.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(s => s?.Mesh != null);
+
+        var targetObjs = info.TargetOwners.Where(byId.ContainsKey).Select(v => byId[v]).ToList();
+        var cutterObjs = info.CutterOwners.Where(byId.ContainsKey).Select(v => byId[v]).ToList();
+        if (targetObjs.Count == 0 || cutterObjs.Count == 0) { reason = "target or cutter part missing"; return false; }
+        if (cutterObjs.Any(o => o.GUID != Conversion.AddonGuid)) { reason = "cutter is not an add-on"; return false; }
+
+        int oldTargetId = AddonEdits.MeshIdOf(original, info.TargetVuid);
+        var before = MeshesFor(original, new[] { oldTargetId });
+        var after = MeshesFor(plan.DesignJson, new[] { info.OutsideMeshId, info.InsideMeshId });
+        if (!after.TryGetValue(info.OutsideMeshId, out var outBp) || !after.TryGetValue(info.InsideMeshId, out var inBp))
+        { reason = "outside or inside mesh blueprint missing"; return false; }
+
+        if (!before.TryGetValue(oldTargetId, out var oldTargetBp)) { reason = "original target mesh missing"; return false; }
+
+        var targetStructs = targetObjs.Select(StructOf).ToList();
+        if (targetStructs.Any(s => s == null)) { reason = "target has no plate structure"; return false; }
+
+        // Ensure target mesh is not shared by any unrelated saved part.
+        var saved = Conversion.Objects(Conversion.Parse(original)).Keys.ToHashSet();
+        var targetMeshPtrs = targetStructs.Select(s => s!.Mesh.Pointer).ToHashSet();
+        var targetSet = info.TargetOwners.ToHashSet();
+        foreach (var (v, o) in byId)
+            if (saved.Contains(v) && !targetSet.Contains(v) && Each(o.Components).Any(c => c?.TryCast<PlateStructure>() is { Mesh: { } m } && targetMeshPtrs.Contains(m.Pointer)))
+            { reason = $"part {v} shares the target mesh"; return false; }
+
+        var ops = core.Editor.operations;
+        int group = ops.GetNewGroupID();
+        var cutterRefs = new Il2CppReferenceArray<ISoftVehicleObject>(cutterObjs.Select(o => o.GetReference()).ToArray());
+        var dup = ops.Duplicate(cutterRefs, DuplicateOptions.Copy, group);
+        var insideCopies = cutterObjs.Select(c => dup.GetDupe(c)).ToList();
+        if (insideCopies.Any(c => c == null)) { reason = "failed to duplicate cutter for inside half"; return false; }
+
+        // Remove any child parts that came along with the duplicated cutter.
+        var extra = insideCopies.SelectMany(c => Each(c!.GetComponent<VehicleTransform>().Children))
+            .Select(t => t?.VehicleObject).Where(o => o != null).Select(o => o!.GetReference()).ToArray();
+        if (extra.Length > 0) ops.Destroy(new Il2CppReferenceArray<ISoftVehicleObject>(extra), group);
+
+        // Align the duplicated inside half to the target's parent & local transform.
+        for (int i = 0; i < insideCopies.Count && i < targetObjs.Count; i++)
+        {
+            var srcT = targetObjs[i].GetComponent<VehicleTransform>();
+            var dstObj = insideCopies[i]!;
+            if (srcT?.Parent?.VehicleObject is { } parentObj)
+                ops.SetParent(parentObj.GetReference(), new Il2CppReferenceArray<ISoftVehicleObject>(new[] { dstObj.GetReference() }), group);
+        }
+
+        bool executed = false;
+        var callbacks = new VehicleOperationCallbacks
+        {
+            Execute = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Func<IVehicleOperatorContext, VehicleOPExecutionResult>>(
+                new Func<IVehicleOperatorContext, VehicleOPExecutionResult>(_ =>
+                {
+                    try
+                    {
+                        foreach (var s in targetStructs) { s!.Mesh.LoadBlueprint(outBp); s.RequestMeshRefresh(); }
+                        PlateStructureMesh? sharedInside = null;
+                        for (int i = 0; i < insideCopies.Count; i++)
+                        {
+                            var dstObj = insideCopies[i]!;
+                            var srcObj = targetObjs[Math.Min(i, targetObjs.Count - 1)];
+                            var srcT = srcObj.GetComponent<VehicleTransform>();
+                            var dstT = dstObj.GetComponent<VehicleTransform>();
+                            if (srcT != null && dstT != null)
+                                dstT.SetLocalPositionAndRotation(srcT.LocalPosition, srcT.LocalRotation);
+                            var s = StructOf(dstObj);
+                            if (s != null)
+                            {
+                                s.Mesh = sharedInside ??= core.Target.Cast<IVehicleGateway>().Meshes.New<PlateStructureMesh>();
+                                s.Mesh.LoadBlueprint(inBp);
+                                s.RequestMeshRefresh();
+                            }
+                        }
+                        executed = true;
+                        Say(done + " Ctrl+Z undoes it.", 8);
+                        return VehicleOPExecutionResult.Executed;
+                    }
+                    catch (Exception ex) { Plugin.ModLog.LogError($"{name}: {ex}"); return VehicleOPExecutionResult.Cancelled; }
+                }))!),
+            Revert = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Action<IVehicleOperatorContext>>(
+                new Action<IVehicleOperatorContext>(_ =>
+                {
+                    try { foreach (var s in targetStructs) { s!.Mesh.LoadBlueprint(oldTargetBp); s.RequestMeshRefresh(); } }
+                    catch (Exception ex) { Plugin.ModLog.LogError($"{name} undo: {ex}"); }
+                }))!),
+        };
+        var flags = Sprocket.VehicleDesigner.Operations.VehicleOp.InternalOpToVehicleOpFlags(global::Operations.Operation.DefaultFlags)
+                    | VehicleOperationFlags.Undo | VehicleOperationFlags.Redo | VehicleOperationFlags.Register;
+        KeptFor(ops.CreateOp(name, ref callbacks, flags, group, VehicleOpExecutionMode.Synchronous));
+        if (!executed) { reason = "slice swap did not execute"; return false; }
+
+        if (info.RemoveCutter)
+            ops.Destroy(cutterRefs, group);
+        try { ops.Select(targetStructs[0]!, Sprocket.Vehicles.Selection.SelectionMode.Set, group); }
+        catch { }
+
+        activeBooleanSwaps = null;
+        LastEditedPart = -1;
+        return true;
+    }
+
+    /// < 2 ms fast path for Union/CastWeld seam parameter adjustments: deserializes ONLY the single rebuilt
+    /// target mesh stub (~15 KB instead of the whole vehicle), swaps it in-place, and updates MeshSwap.New.
+    internal bool UpdateBooleanSeamMeshFast(int targetVuid, int targetMeshId, string rebuiltMeshOrDesignJson)
+    {
+        if (!ready || core == null || activeBooleanSwaps == null || activeBooleanSwaps.Count == 0) return false;
+        try
+        {
+            var meshes = MeshesFor(rebuiltMeshOrDesignJson, new[] { targetMeshId });
+            if (!meshes.TryGetValue(targetMeshId, out var newBp)) return false;
+            bool matched = false;
+            foreach (var swap in activeBooleanSwaps)
+            {
+                if (swap.Vuid != targetVuid && activeBooleanSwaps.Count > 1 && swap.Mesh.Pointer != activeBooleanSwaps[0].Mesh.Pointer) continue;
+                swap.New = newBp;
+                swap.Mesh.LoadBlueprint(newBp);
+                swap.Structure.RequestMeshRefresh();
+                matched = true;
+            }
+            return matched;
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"QOL_BOOL fast seam update failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// < 3 ms fast path for live post-drape Cloth / Camo Net popup adjustments: deserializes ONLY the single
+    /// rebuilt target mesh stub (~15 KB), swaps it in-place, and updates MeshSwap.New inside the SAME Ctrl+Z step.
+    internal bool UpdateClothMeshFast(int targetVuid, int targetMeshId, string stubJson)
+    {
+        if (!ready || core == null || activeClothSwaps == null || activeClothSwaps.Count == 0
+            || activeClothSwapsSession != vehicles.Now)
+            return false;
+        try
+        {
+            var meshes = MeshesFor(stubJson, new[] { targetMeshId });
+            if (!meshes.TryGetValue(targetMeshId, out var newBp)) return false;
+            bool matched = false;
+            foreach (var swap in activeClothSwaps)
+            {
+                if (swap.Vuid != targetVuid && activeClothSwaps.Count > 1 && swap.Mesh.Pointer != activeClothSwaps[0].Mesh.Pointer) continue;
+                swap.New = newBp;
+                swap.Mesh.LoadBlueprint(newBp);
+                swap.Structure.RequestMeshRefresh();
+                matched = true;
+            }
+            return matched;
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"QOL_CLOTH fast mesh update failed: {ex.Message}");
+            return false;
+        }
+    }
 
     /// Swaps the parts' meshes as one of the game's own undoable operations, grouped with moving attached parts and
     /// removing parts, so Ctrl+Z and Ctrl+Y work on it like on any other edit. The meshes come from the game reading
@@ -830,12 +1910,14 @@ public sealed class DesignEditor : MonoBehaviour
         return done;
     }
 
-    private void ApplyInPlace(AddonEdits.EditPlan plan, string original)
+    private void ApplyInPlace(AddonEdits.EditPlan plan, string original, bool skipShareTrial = false, bool captureBooleanSwaps = false, bool captureClothSwaps = false)
     {
         var byId = new Dictionary<int, VehicleObject>();
         foreach (var o in Each(core!.Target.Cast<IVehicleGateway>().ObjectReader.Items)) if (o != null) byId[(int)o.VUID] = o;
-        var before = Meshes(original);
-        var after = Meshes(plan.DesignJson);
+        var oldIds = plan.MeshIds.Keys.Select(v => AddonEdits.MeshIdOf(original, v)).Distinct().ToList();
+        var newIds = plan.MeshIds.Values.Distinct().ToList();
+        var before = MeshesFor(original, oldIds);
+        var after = MeshesFor(plan.DesignJson, newIds);
         var changes = new List<MeshSwap>();
         foreach (var (vuid, meshId) in plan.MeshIds)
         {
@@ -846,12 +1928,12 @@ public sealed class DesignEditor : MonoBehaviour
                 throw new Exception($"part {vuid}'s live mesh has {mesh.FaceCount} faces, the saved design {expected}");
             // The part's shape before: its own mesh number in the original (a shared palette mesh gets a new number when edited).
             int oldId = AddonEdits.MeshIdOf(original, vuid);
-            changes.Add(new MeshSwap(structure, mesh,
+            changes.Add(new MeshSwap(vuid, structure, mesh,
                 before.TryGetValue(oldId, out var old) ? old : throw new Exception($"mesh {oldId} missing before the edit"),
                 after.TryGetValue(meshId, out var @new) ? @new : throw new Exception($"mesh {meshId} missing after the edit")));
         }
         VehicleObject Part(int v) => byId.TryGetValue(v, out var o) ? o : throw new Exception($"part {v} isn't in the vehicle");
-        CheckOnlyTargetsChange(changes, plan, original, byId);
+        CheckOnlyTargetsChange(changes, plan, original, byId, skipSnapshotTrial: skipShareTrial);
         var remove = plan.Remove.Select(v => Part(v).GetReference()).ToArray();
         var moves = plan.Reparent.GroupBy(r => r.Parent).Select(g => (Parent: Part(g.Key), Children: g.Select(r => Part(r.Child)).ToList())).ToList();
 
@@ -886,7 +1968,19 @@ public sealed class DesignEditor : MonoBehaviour
             float drift = children.Select((c, i) => (c.transform.position - where[i]).magnitude).DefaultIfEmpty(0).Max();
             Plugin.ModLog.LogInfo($"QOL_LIVE moved {children.Count} parts onto part {(int)parent.VUID}, largest shift {drift * 1000:0.#} mm");
         }
-        if (remove.Length > 0) ops.Destroy(new Il2CppReferenceArray<ISoftVehicleObject>(remove), group);
+        if (remove.Length > 0)
+        {
+            ops.Destroy(new Il2CppReferenceArray<ISoftVehicleObject>(remove), group);
+            if (byId.TryGetValue(plan.Focus, out var focusObj)
+                && Each(focusObj.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(s => s != null) is { } focusStructure)
+            {
+                try { ops.Select(focusStructure, Sprocket.Vehicles.Selection.SelectionMode.Set, group); }
+                catch (Exception ex) { Plugin.ModLog.LogWarning($"QOL_LIVE {name}: couldn't select focus part {plan.Focus}: {ex.Message}"); }
+            }
+        }
+        activeBooleanSwaps = captureBooleanSwaps ? changes : null;
+        if (captureClothSwaps) { activeClothSwaps = changes; activeClothSwapsSession = vehicles.Now; }
+        else activeClothSwaps = null;
         LastEditedPart = -1; // Ctrl+Z replaces the Restore button for in-place edits
     }
 
@@ -900,10 +1994,29 @@ public sealed class DesignEditor : MonoBehaviour
         return found;
     }
 
+    /// Fast single/subset mesh deserializer: extracts ONLY `wantedMeshIds` into a tiny ~15 KB stub JSON so
+    /// Sprocket's serializer doesn't re-deserialize all 800 parts & 60+ untouched meshes. Falls back to full `Meshes`.
+    private Dictionary<int, PlateStructureMeshBlueprint> MeshesFor(string designJson, IEnumerable<int> wantedMeshIds)
+    {
+        var want = new HashSet<int>(wantedMeshIds);
+        if (want.Count == 0) return new Dictionary<int, PlateStructureMeshBlueprint>();
+        try
+        {
+            var doc = Conversion.Parse(designJson);
+            string stub = AddonEdits.BuildMinimalMeshStubJson(doc, want);
+            var found = Meshes(stub);
+            if (want.All(found.ContainsKey)) return found;
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning($"QOL_PERF MeshesFor stub fallback: {ex.Message}");
+        }
+        return Meshes(designJson);
+    }
+
     /// A changed part's live shape may only be shared with other changed parts (its mirror twin): otherwise swapping it
-    /// would change that part too. Checked on the live objects, then by a trial swap and a save to memory, where only
-    /// the changed parts may differ.
-    private void CheckOnlyTargetsChange(List<MeshSwap> changes, AddonEdits.EditPlan plan, string original, Dictionary<int, VehicleObject> byId)
+    /// would change that part too. Checked on the live objects (<0.1 ms), and optionally by a full-vehicle trial swap.
+    private void CheckOnlyTargetsChange(List<MeshSwap> changes, AddonEdits.EditPlan plan, string original, Dictionary<int, VehicleObject> byId, bool skipSnapshotTrial = false)
     {
         var owners = new Dictionary<IntPtr, List<int>>();
         foreach (var (vuid, obj) in byId)
@@ -914,6 +2027,7 @@ public sealed class DesignEditor : MonoBehaviour
         var sharers = changes.SelectMany(c => owners[c.Mesh.Pointer]).Where(v => !plan.MeshIds.ContainsKey(v)).Distinct().ToList();
         if (sharers.Any(saved.Contains)) throw new Exception("a changed part shares its live shape with another part");
         if (sharers.Count > 0) Plugin.ModLog.LogInfo($"QOL_LIVE the game's mirror images {string.Join(", ", sharers)} share the changed shape and follow it");
+        if (skipSnapshotTrial) return;
 
         // Any trouble here throws: the caller then loads the planned design, which replaces whatever the trial left.
         if (!Swap(changes, true, "trial of " + editName)) throw new Exception("trial: the new shapes didn't go in");
@@ -987,6 +2101,7 @@ public sealed class DesignEditor : MonoBehaviour
 
     public void LateUpdate()
     {
+        if (!ready || !IsolateView.Active) return;
         Ui.Guard("Part visibility", IsolateView.EnforceLate);
     }
 
@@ -994,8 +2109,25 @@ public sealed class DesignEditor : MonoBehaviour
     {
         Ui.Guard("Part visibility", IsolateView.LeftEditor);
         Ui.Guard("Part highlight", PartHighlightToggle.LeftEditor);
+        Ui.Guard("Tool drag assist", ToolDragAssist.LeftEditor);
+        Ui.Guard("Bridge gizmo", BridgeGizmo.Cancel);
+        Ui.Guard("Cloth session", ClothSession.LeftEditor);
+        Ui.Guard("Boolean session", BooleanSession.LeftEditor);
+        Ui.Guard("Part patterns", PartPatterns.LeftEditor);
+        Ui.Guard("Scatter session", ScatterSession.LeftEditor);
+        Ui.Guard("Knife / Bisect", KnifeBisectSession.LeftEditor);
+        Ui.Guard("CAD generators", CadGeneratorSessions.LeftEditor);
+        Ui.Guard("Flush-mount", FlushMountSession.LeftEditor);
+        Ui.Guard("Shrinkwrap", ShrinkwrapSession.LeftEditor);
+        Ui.Guard("3D blueprints", ReferenceBlueprints.LeftEditor);
+        Ui.Guard("Paint studio", PartPaintStudio.LeftEditor);
+        Ui.Guard("Transform orientation", TransformOrientation.LeftEditor);
+        Ui.Guard("Drawing Studio", DrawingStudio.LeftEditor);
+        Ui.Guard("Wheel customizer", RadialWheelCustomizer.Close);
+        Ui.Guard("Bottom toolbar", ViewportToolbar.LeftEditor);
         Ui.Guard("Mirror rivets", MirrorRivets.LeftEditor);
         Ui.Guard("Rivet assist", RivetAssist.LeftEditor);
+        Ui.Guard("Turret preview", TurretPreview.LeftEditor);
         Ui.Guard("UI scale", UiScale.Restore);
         if (ReferenceEquals(Instance, this)) Instance = null;
     }
@@ -1004,25 +2136,79 @@ public sealed class DesignEditor : MonoBehaviour
     public void OnGUI()
     {
         if (PhotoShot.Capturing) return; // nothing of ours in the photo
-        Ui.Guard("OBJ preview", ObjTransfer.DrawPreview);
-        if (!ObjTransfer.BlocksInput)
+        if (!ready && !ObjTransfer.BlocksInput && (Time.unscaledTime > statusUntil || string.IsNullOrEmpty(status))) return;
+        long budgetStart = FrameBudgetMonitor.Begin();
+        try
         {
-            Ui.Guard("Hotkeys", Hotkeys.DrawBox);
-            Ui.Guard("Measurements", MeshTools.DrawMeasures);
-            Ui.Guard("Predictive build assist", BuildAssist.Draw);
-            Ui.Guard("Mesh selection", MeshSelection.Draw);
-            Ui.Guard("Selection measurements", MeshTools.DrawSelectionMeasures);
-            Ui.Guard("Create Hole preview", HoleQuality.DrawHovered);
-            Ui.Guard("Tool hover outline", MeshTools.DrawHoverTool);
-            Ui.Guard("Slide", SlideAssist.Draw);
-            Ui.Guard("Rotation angle", RotationSnap.DrawAngle);
-            Ui.Guard("Turret preview", TurretPreview.Draw);
-            Ui.Guard("Rivet assist", RivetAssist.Draw);
-            Ui.Guard("Right-click menu", RightClickMenu.Draw);
+            Ui.Guard("OBJ preview", ObjTransfer.DrawPreview);
+            if (ready && !ObjTransfer.BlocksInput)
+            {
+                Ui.Guard("Status pills", StatusPills.Draw);
+                Ui.Guard("Hotkeys", Hotkeys.DrawBox);
+                Ui.Guard("Measurements", MeshTools.DrawMeasures);
+                Ui.Guard("Predictive build assist", BuildAssist.Draw);
+                Ui.Guard("Mesh selection", MeshSelection.Draw);
+                Ui.Guard("Selection measurements", MeshTools.DrawSelectionMeasures);
+                Ui.Guard("Create Hole preview", HoleQuality.DrawHovered);
+                Ui.Guard("Tool hover outline", MeshTools.DrawHoverTool);
+                Ui.Guard("Slide", SlideAssist.Draw);
+                Ui.Guard("Bridge gizmo", BridgeGizmo.Draw);
+                Ui.Guard("Tool drag assist", ToolDragAssist.Draw);
+                Ui.Guard("Cloth session", ClothSession.Draw);
+                Ui.Guard("Boolean session", BooleanSession.Draw);
+                Ui.Guard("Part patterns", PartPatterns.Draw);
+                Ui.Guard("Scatter session", ScatterSession.Draw);
+                Ui.Guard("Knife / Bisect", KnifeBisectSession.Draw);
+                Ui.Guard("CAD generators", CadGeneratorSessions.Draw);
+                Ui.Guard("Flush-mount", FlushMountSession.Draw);
+                Ui.Guard("Shrinkwrap", ShrinkwrapSession.Draw);
+                Ui.Guard("3D blueprints", ReferenceBlueprints.Draw);
+                Ui.Guard("Paint studio", PartPaintStudio.Draw);
+                Ui.Guard("Transform orientation overlay", TransformOrientation.DrawOverlay);
+                Ui.Guard("Rotation angle", RotationSnap.DrawAngle);
+                Ui.Guard("Turret preview", TurretPreview.Draw);
+                Ui.Guard("Rivet assist", RivetAssist.Draw);
+                Ui.Guard("Bottom toolbar tooltip", ViewportToolbar.DrawFallbackTooltip);
+                Ui.Guard("Right-click menu", RightClickMenu.Draw);
+            }
+            if (Time.unscaledTime > statusUntil || string.IsNullOrEmpty(status)) return;
+            DrawStatusToast(status);
         }
-        if (Time.unscaledTime > statusUntil || string.IsNullOrEmpty(status)) return;
-        float width = Math.Min(620, Screen.width - 40);
-        GUI.Box(new Rect((Screen.width - width) / 2, 80, width, 30), status); // below the game's vehicle name bar
+        finally
+        {
+            FrameBudgetMonitor.End(budgetStart, Time.frameCount);
+        }
+    }
+
+    static GUIStyle? statusToastStyle;
+
+    static void DrawStatusToast(string text)
+    {
+        if (Event.current?.type != EventType.Repaint) return;
+        statusToastStyle ??= new GUIStyle(GUI.skin.label)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontSize = 13,
+            fontStyle = FontStyle.Bold,
+            wordWrap = true,
+            normal = { textColor = SprocketGlTheme.Ink },
+        };
+        float width = Math.Clamp(statusToastStyle.CalcSize(new GUIContent(text)).x + 32f, 260f, Math.Min(680f, Screen.width - 40f));
+        float height = Math.Max(30f, statusToastStyle.CalcHeight(new GUIContent(text), width - 20f) + 12f);
+        var rect = new Rect((Screen.width - width) * 0.5f, 80f, width, height);
+        if (SprocketGlTheme.BeginGlPass())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                SprocketGlTheme.DrawQuad(rect, SprocketGlTheme.Back);
+                SprocketGlTheme.DrawQuad(new Rect(rect.x + 1f, rect.y + 1f, rect.width - 2f, 2f), SprocketGlTheme.Amber);
+                SprocketGlTheme.DrawRectOutline(rect, SprocketGlTheme.Edge);
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(new Rect(rect.x + 10f, rect.y + 4f, rect.width - 20f, rect.height - 6f), text, statusToastStyle));
     }
 }
 

@@ -21,11 +21,24 @@ internal static class Drawing
         public readonly List<(int A, int B, int F1, int F2, bool Crease)> E = new(); // F2 -1: an open edge
         public bool Edges = true; // false: it only hides what's behind it (a crew figure: its outline is the picture's)
         public int ContourGroup = -1; // vehicle part ID; meshes belonging to one part share an outline group
+        public Vector3[] CornerNormals = Array.Empty<Vector3>(); // length T.Length, 3 per triangle (pre-weld vertex normals)
+        public float[] EdgeHardAngleDeg = Array.Empty<float>();  // parallel to E, 0..180 deg
+        public bool[] EdgeIsSmooth = Array.Empty<bool>();        // parallel to E
+        public bool[] FaceIsMicroDetail = Array.Empty<bool>();   // length N.Length (< 75 mm islands such as rivets)
+        public bool IsFineTread = false;                         // track links / sprockets kept crisp at 1 px
     }
 
+    internal sealed record CleanFeatureMaps(
+        bool[] PrimaryMask,       // outer silhouette, part boundaries, 3D intersections, open edges, curved silhouettes
+        byte[] CreaseAngleDeg,    // 0..180 per-pixel hard crease angle (for instant live Studio Crease Angle slider)
+        bool[] FineTreadMask,     // track-link / sprocket fine edges (kept crisp 1 px, never smeared)
+        bool[] MicroDetailMask);  // < 75 mm rivets & bolts (instant toggleable crisp 1 px)
+
     /// A mesh (world space) as a shape: corners within 0.1 mm made one, so faces that share an edge (even across a
-    /// hard-shading seam, where the mesh has two copies of each corner) know each other.
-    internal static Shape Weld(IReadOnlyList<Vector3> points, IReadOnlyList<int> triangles)
+    /// hard-shading seam, where the mesh has two copies of each corner) know each other. Optionally preserves per-corner
+    /// shading normals before welding (for smooth/hard edge classification) and tags < 75 mm disconnected micro-islands.
+    internal static Shape Weld(IReadOnlyList<Vector3> points, IReadOnlyList<int> triangles,
+        IReadOnlyList<Vector3>? vertexNormals = null, bool detectMicroIslands = false)
     {
         var index = new Dictionary<(long, long, long), int>();
         var corners = new List<Vector3>();
@@ -40,20 +53,41 @@ internal static class Drawing
             if (!index.TryGetValue(key, out int at)) { at = corners.Count; index[key] = at; corners.Add(p); }
             map[i] = at;
         }
+        bool hasVertexNormals = vertexNormals != null && vertexNormals.Count == points.Count;
         var tris = new List<int>();
         var normals = new List<Vector3>();
+        var cornerNormals = hasVertexNormals ? new List<Vector3>(triangles.Count) : null;
+        static Vector3 SafeNorm(Vector3 v, Vector3 fallback)
+        {
+            float l2 = v.LengthSquared();
+            return float.IsFinite(l2) && l2 > 1e-12f ? Vector3.Normalize(v) : fallback;
+        }
         for (int t = 0; t + 2 < triangles.Count; t += 3)
         {
-            if ((uint)triangles[t] >= map.Length || (uint)triangles[t + 1] >= map.Length || (uint)triangles[t + 2] >= map.Length) continue;
-            int a = map[triangles[t]], b = map[triangles[t + 1]], c = map[triangles[t + 2]];
+            int i0 = triangles[t], i1 = triangles[t + 1], i2 = triangles[t + 2];
+            if ((uint)i0 >= map.Length || (uint)i1 >= map.Length || (uint)i2 >= map.Length) continue;
+            int a = map[i0], b = map[i1], c = map[i2];
             if (a < 0 || b < 0 || c < 0 || a == b || b == c || a == c) continue;
             var n = Vector3.Cross(corners[b] - corners[a], corners[c] - corners[a]);
             float area2 = n.LengthSquared();
             if (!float.IsFinite(area2) || area2 < 1e-14f) continue;
+            var fn = Vector3.Normalize(n);
             tris.Add(a); tris.Add(b); tris.Add(c);
-            normals.Add(Vector3.Normalize(n));
+            normals.Add(fn);
+            if (cornerNormals != null)
+            {
+                cornerNormals.Add(SafeNorm(vertexNormals![i0], fn));
+                cornerNormals.Add(SafeNorm(vertexNormals![i1], fn));
+                cornerNormals.Add(SafeNorm(vertexNormals![i2], fn));
+            }
         }
-        var shape = new Shape { P = corners.ToArray(), T = tris.ToArray(), N = normals.ToArray() };
+        var shape = new Shape
+        {
+            P = corners.ToArray(),
+            T = tris.ToArray(),
+            N = normals.ToArray(),
+            CornerNormals = cornerNormals != null ? cornerNormals.ToArray() : Array.Empty<Vector3>(),
+        };
         var faces = new Dictionary<long, (int F1, int F2, int Count)>();
         for (int f = 0; f < shape.N.Length; f++)
             for (int k = 0; k < 3; k++)
@@ -62,11 +96,89 @@ internal static class Drawing
                 long key = ((long)Math.Min(a, b) << 32) | (uint)Math.Max(a, b);
                 faces[key] = faces.TryGetValue(key, out var e) ? (e.F1, e.Count == 1 ? f : e.F2, e.Count + 1) : (f, -1, 1);
             }
+
+        Vector3 CornerNormalAt(int f, int weldedV)
+        {
+            int t0 = f * 3;
+            if (shape.T[t0] == weldedV) return shape.CornerNormals[t0];
+            if (shape.T[t0 + 1] == weldedV) return shape.CornerNormals[t0 + 1];
+            return shape.CornerNormals[t0 + 2];
+        }
+
+        float cos6 = MathF.Cos(6f * MathF.PI / 180f);
+        var edgeHard = new float[faces.Count];
+        var edgeSmooth = new bool[faces.Count];
+        int ei = 0;
         foreach (var (key, e) in faces)
         {
             int a = (int)(key >> 32), b = (int)(key & 0xffffffff);
             bool open = e.Count != 2; // an open edge, or more than two faces on it
             shape.E.Add((a, b, e.F1, open ? -1 : e.F2, open || Vector3.Dot(shape.N[e.F1], shape.N[e.F2]) < CreaseCos));
+            if (open)
+            {
+                edgeSmooth[ei] = false;
+                edgeHard[ei] = 180f;
+            }
+            else
+            {
+                float geomDeg = MathF.Acos(Math.Clamp(Vector3.Dot(shape.N[e.F1], shape.N[e.F2]), -1f, 1f)) * (180f / MathF.PI);
+                if (hasVertexNormals
+                    && Vector3.Dot(CornerNormalAt(e.F1, a), CornerNormalAt(e.F2, a)) >= cos6
+                    && Vector3.Dot(CornerNormalAt(e.F1, b), CornerNormalAt(e.F2, b)) >= cos6)
+                {
+                    edgeSmooth[ei] = true;
+                    edgeHard[ei] = 0f;
+                }
+                else
+                {
+                    edgeSmooth[ei] = false;
+                    edgeHard[ei] = geomDeg;
+                }
+            }
+            ei++;
+        }
+        shape.EdgeHardAngleDeg = edgeHard;
+        shape.EdgeIsSmooth = edgeSmooth;
+
+        if (detectMicroIslands && shape.N.Length > 0 && shape.P.Length > 0)
+        {
+            int vc = shape.P.Length;
+            var parent = new int[vc];
+            for (int i = 0; i < vc; i++) parent[i] = i;
+            int Find(int x)
+            {
+                while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+                return x;
+            }
+            void Union(int x, int y)
+            {
+                int rx = Find(x), ry = Find(y);
+                if (rx != ry) parent[ry] = rx;
+            }
+            for (int f = 0; f < shape.N.Length; f++)
+            {
+                int t0 = f * 3;
+                Union(shape.T[t0], shape.T[t0 + 1]);
+                Union(shape.T[t0 + 1], shape.T[t0 + 2]);
+            }
+            var minB = new Dictionary<int, Vector3>();
+            var maxB = new Dictionary<int, Vector3>();
+            for (int i = 0; i < vc; i++)
+            {
+                int r = Find(i);
+                var p = shape.P[i];
+                if (minB.TryGetValue(r, out var mn)) { minB[r] = Vector3.Min(mn, p); maxB[r] = Vector3.Max(maxB[r], p); }
+                else { minB[r] = p; maxB[r] = p; }
+            }
+            var micro = new bool[shape.N.Length];
+            for (int f = 0; f < shape.N.Length; f++)
+            {
+                int r = Find(shape.T[f * 3]);
+                var ext = maxB[r] - minB[r];
+                if (MathF.Max(ext.X, MathF.Max(ext.Y, ext.Z)) < 0.075f)
+                    micro[f] = true;
+            }
+            shape.FaceIsMicroDetail = micro;
         }
         return shape;
     }
@@ -172,8 +284,9 @@ internal static class Drawing
     }
 
     /// The nearest face at each pixel: its depth (infinity where there's none) and which face it is (every shape's
-    /// triangles counted in turn; -1 where there's none).
-    internal static (float[] Z, int[] Face) Depths(IReadOnlyList<Shape> shapes, View v)
+    /// triangles counted in turn; -1 where there's none). When `includeMicroDetails` is false, < 75 mm micro-islands
+    /// (rivets/bolts) are skipped so they never bite occlusion holes out of underlying armour plate creases.
+    internal static (float[] Z, int[] Face) Depths(IReadOnlyList<Shape> shapes, View v, bool includeMicroDetails = true)
     {
         var depth = new float[v.Width * v.Height];
         var face = new int[depth.Length];
@@ -183,7 +296,13 @@ internal static class Drawing
         foreach (var s in shapes)
         {
             var p = s.P.Select(v.Project).ToArray();
-            for (int t = 0; t < s.T.Length; t += 3) Fill(depth, face, first + t / 3, v.Width, v.Height, p[s.T[t]], p[s.T[t + 1]], p[s.T[t + 2]]);
+            bool skipMicro = !includeMicroDetails && s.FaceIsMicroDetail.Length == s.N.Length;
+            for (int t = 0; t < s.T.Length; t += 3)
+            {
+                int f = t / 3;
+                if (skipMicro && s.FaceIsMicroDetail[f]) continue;
+                Fill(depth, face, first + f, v.Width, v.Height, p[s.T[t]], p[s.T[t + 1]], p[s.T[t + 2]]);
+            }
             first += s.N.Length;
         }
         return (depth, face);
@@ -213,10 +332,26 @@ internal static class Drawing
         }
     }
 
+    static Vector3[] BuildFaceNormals(IReadOnlyList<Shape> shapes)
+    {
+        int total = 0;
+        for (int s = 0; s < shapes.Count; s++) total += shapes[s].N.Length;
+        var all = new Vector3[total];
+        int at = 0;
+        for (int s = 0; s < shapes.Count; s++)
+        {
+            var ns = shapes[s].N;
+            Array.Copy(ns, 0, all, at, ns.Length);
+            at += ns.Length;
+        }
+        return all;
+    }
+
     /// The edges a view shows, drawn into `ink`: creases and open edges, plus the outline of curved surfaces (an edge
     /// between a face turned to the view and one turned away), where nothing nearer covers them.
     internal static void Lines(IReadOnlyList<Shape> shapes, View v, (float[] Z, int[] Face) depth, bool[] ink, int dashPixels = 0)
     {
+        var faceNormals = BuildFaceNormals(shapes);
         int first = 0;
         foreach (var s in shapes)
         {
@@ -225,7 +360,7 @@ internal static class Drawing
             foreach (var (a, b, f1, f2, crease) in s.E)
             {
                 bool outline = f2 >= 0 && MathF.Sign(Vector3.Dot(s.N[f1], v.Look)) != MathF.Sign(Vector3.Dot(s.N[f2], v.Look));
-                if (crease || outline) Line(depth, ink, v.Width, v.Height, s, first, p[a], p[b], a, b, f1, f2, dashPixels);
+                if (crease || outline) Line(depth, v, faceNormals, ink, null, 0, s, first, p[a], p[b], a, b, f1, f2, dashPixels);
             }
             first += s.N.Length;
         }
@@ -242,8 +377,10 @@ internal static class Drawing
         return touches && (Vector3.Dot(s.N[f], s.N[f1]) > CreaseCos || f2 >= 0 && Vector3.Dot(s.N[f], s.N[f2]) > CreaseCos);
     }
 
-    static void Line((float[] Z, int[] Face) depth, bool[] ink, int w, int h, Shape s, int first, Vector3 pa, Vector3 pb, int a, int b, int f1, int f2, int dashPixels = 0)
+    static void Line((float[] Z, int[] Face) depth, View v, Vector3[] faceNormals, bool[]? ink, byte[]? angleMap, byte angleVal,
+        Shape s, int first, Vector3 pa, Vector3 pb, int a, int b, int f1, int f2, int dashPixels = 0)
     {
+        int w = v.Width, h = v.Height;
         int steps = Math.Max(1, (int)MathF.Ceiling(MathF.Max(MathF.Abs(pb.X - pa.X), MathF.Abs(pb.Y - pa.Y)) * 2));
         for (int i = 0; i <= steps; i++)
         {
@@ -251,20 +388,42 @@ internal static class Drawing
             var q = Vector3.Lerp(pa, pb, i / (float)steps);
             int x = (int)q.X, y = (int)q.Y;
             if (x < 0 || y < 0 || x >= w || y >= h) continue;
-            // Shown where one of its own faces is the nearest round the pixel (the foot of a steep face lies well behind
-            // that face a pixel in), or where nothing is nearer, give or take a pixel (an edge on another part's surface).
-            float nearest = float.PositiveInfinity;
-            bool own = false;
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dx = -1; dx <= 1; dx++)
+            int k0 = y * w + x;
+            int hitFace = depth.Face[k0];
+            bool visible = hitFace < 0 || q.Z <= depth.Z[k0] + Bias;
+            if (!visible)
+            {
+                // Shown where one of its own faces is the nearest round the pixel (the foot of a steep face lies well
+                // behind that face a pixel in), or where nothing is nearer, give or take a pixel.
+                float nearest = float.PositiveInfinity;
+                bool own = false;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int xx = x + dx, yy = y + dy;
+                        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                        int k = yy * w + xx;
+                        nearest = MathF.Min(nearest, depth.Z[k]);
+                        own |= Own(s, depth.Face[k] - first, a, b, f1, f2);
+                    }
+                visible = own || q.Z <= nearest + Bias;
+                // 3D tangent-plane visibility test: prevents thin curved silhouettes (e.g. 130 mm gun barrels) from
+                // self-occluding against their own front surface 1 px inward while keeping back-side edges hidden.
+                if (!visible && (uint)hitFace < (uint)faceNormals.Length)
                 {
-                    int xx = x + dx, yy = y + dy;
-                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-                    int k = yy * w + xx;
-                    nearest = MathF.Min(nearest, depth.Z[k]);
-                    own |= Own(s, depth.Face[k] - first, a, b, f1, f2);
+                    var nHit = faceNormals[hitFace];
+                    if (Vector3.Dot(nHit, v.Look) > 0f) nHit = -nHit;
+                    var dPos = v.Right * ((q.X - (x + 0.5f)) / v.Scale)
+                             + v.Up * ((q.Y - (y + 0.5f)) / v.Scale)
+                             + v.Look * (q.Z - depth.Z[k0]);
+                    if (Vector3.Dot(nHit, dPos) >= -Bias) visible = true;
                 }
-            if (own || q.Z <= nearest + Bias) ink[y * w + x] = true;
+            }
+            if (visible)
+            {
+                if (ink != null) ink[k0] = true;
+                if (angleMap != null && angleVal > angleMap[k0]) angleMap[k0] = angleVal;
+            }
         }
     }
 
@@ -296,7 +455,7 @@ internal static class Drawing
     }
 
     /// Clean technical contours from the frontmost surfaces, not triangle edges. Show part boundaries,
-    /// genuine depth steps and sharp bends; ignore coplanar splits, reversed winding and shallow facets.
+    /// genuine depth steps and sharp bends (including acute > 90 deg noses); ignore coplanar splits, reversed winding and shallow facets.
     internal static void CleanContours(IReadOnlyList<Shape> shapes, View v, (float[] Z, int[] Face) depth, bool[] ink)
     {
         int count = shapes.Sum(s => s.N.Length), at = 0;
@@ -313,17 +472,23 @@ internal static class Drawing
         var clean = new bool[ink.Length];
         float step = 1 / v.Scale, jump = MathF.Max(0.002f, step * 0.75f);
         float sharp = MathF.Cos(50 * MathF.PI / 180);
+        Vector3 FaceView(Vector3 n) => Vector3.Dot(n, v.Look) > 0f ? -n : n;
         void Compare(int p, int q, Vector3 across)
         {
             int a = depth.Face[p], b = depth.Face[q];
             // The captured silhouette is added separately, including unreadable parts.
             if (a < 0 || b < 0 || a == b || !enabled[a] || !enabled[b]) return;
-            var delta = across * step + v.Look * (depth.Z[q] - depth.Z[p]);
+            var na = FaceView(normals[a]);
+            var nb = FaceView(normals[b]);
+            float dz = depth.Z[q] - depth.Z[p];
+            var delta = across * step + v.Look * dz;
             bool part = groups[a] != groups[b];
             // Both surfaces must see a step off their planes: a steep continuous face is not a depth break.
-            bool gap = MathF.Abs(Vector3.Dot(normals[a], delta)) > jump &&
-                       MathF.Abs(Vector3.Dot(normals[b], delta)) > jump;
-            bool corner = MathF.Abs(Vector3.Dot(normals[a], normals[b])) < sharp;
+            // Grazing silhouettes (|Dot(n, Look)| < 0.18) with a real depth step are true occlusion boundaries.
+            bool grazing = MathF.Abs(Vector3.Dot(na, v.Look)) < 0.18f || MathF.Abs(Vector3.Dot(nb, v.Look)) < 0.18f;
+            bool gap = (MathF.Abs(Vector3.Dot(na, delta)) > jump && MathF.Abs(Vector3.Dot(nb, delta)) > jump)
+                       || (grazing && MathF.Abs(dz) > MathF.Max(0.008f, 2.2f * step));
+            bool corner = Vector3.Dot(na, nb) < sharp;
             if (part || gap || corner) clean[depth.Z[p] <= depth.Z[q] ? p : q] = true;
         }
         for (int y = 0; y < v.Height; y++)
@@ -333,27 +498,225 @@ internal static class Drawing
                 if (x + 1 < v.Width) Compare(p, p + 1, v.Right);
                 if (y + 1 < v.Height) Compare(p, p + v.Width, v.Up);
             }
-        // Subpixel hardware and grazing triangles can make isolated dots. Keep connected contours of 5+ pixels.
-        var visited = new bool[clean.Length];
+        FilterComponents(clean, v.Width, v.Height, 5, ink);
+    }
+
+    static void FilterComponents(bool[] src, int w, int h, int minPixels, bool[] dst, byte[]? srcAngles = null, byte[]? dstAngles = null)
+    {
+        var visited = new bool[src.Length];
         var component = new List<int>();
-        for (int p = 0; p < clean.Length; p++)
+        for (int p = 0; p < src.Length; p++)
         {
-            if (!clean[p] || visited[p]) continue;
+            if (!src[p] || visited[p]) continue;
             component.Clear(); component.Add(p); visited[p] = true;
             for (int k = 0; k < component.Count; k++)
             {
-                int x = component[k] % v.Width, y = component[k] / v.Width;
+                int x = component[k] % w, y = component[k] / w;
                 for (int dy = -1; dy <= 1; dy++)
                     for (int dx = -1; dx <= 1; dx++)
                     {
                         int xx = x + dx, yy = y + dy;
-                        if (xx < 0 || yy < 0 || xx >= v.Width || yy >= v.Height) continue;
-                        int q = yy * v.Width + xx;
-                        if (clean[q] && !visited[q]) { visited[q] = true; component.Add(q); }
+                        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                        int q = yy * w + xx;
+                        if (src[q] && !visited[q]) { visited[q] = true; component.Add(q); }
                     }
             }
-            if (component.Count >= 5) foreach (int q in component) ink[q] = true;
+            if (component.Count >= minPixels)
+            {
+                foreach (int q in component)
+                {
+                    dst[q] = true;
+                    if (srcAngles != null && dstAngles != null && srcAngles[q] > dstAngles[q])
+                        dstAngles[q] = srcAngles[q];
+                }
+            }
         }
+    }
+
+    /// Builds separated technical feature maps for Clean Outlines 2.0:
+    /// - PrimaryMask: outer silhouette, part boundaries, 3D intersections, grazing/occlusion steps, open edges, curved silhouettes.
+    /// - CreaseAngleDeg: per-pixel 0..180 deg hard crease angle (supports instant live Studio Crease Angle scrubbing).
+    /// - FineTreadMask: track-link / sprocket fine edges kept crisp at 1 px.
+    /// - MicroDetailMask: < 75 mm rivets & micro-bolts projected against structDepth at crisp 1 px.
+    internal static CleanFeatureMaps BuildCleanFeatureMaps(
+        IReadOnlyList<Shape> shapes, View v, (float[] Z, int[] Face) structDepth, bool[] solidOutline)
+    {
+        int n = v.Width * v.Height;
+        var primary = new bool[n];
+        var creaseDeg = new byte[n];
+        var fineTread = new bool[n];
+        var micro = new bool[n];
+
+        if (solidOutline != null && solidOutline.Length == n)
+            Array.Copy(solidOutline, primary, n);
+
+        int count = 0;
+        for (int s = 0; s < shapes.Count; s++) count += shapes[s].N.Length;
+        var normals = new Vector3[count];
+        var groups = new long[count];
+        var enabled = new bool[count];
+        var isTread = new bool[count];
+        int at = 0;
+        for (int s = 0; s < shapes.Count; s++)
+        {
+            long grp = shapes[s].ContourGroup >= 0 ? shapes[s].ContourGroup : -1L - s;
+            bool en = shapes[s].Edges;
+            bool tr = shapes[s].IsFineTread;
+            foreach (var normal in shapes[s].N)
+            {
+                normals[at] = normal;
+                groups[at] = grp;
+                enabled[at] = en;
+                isTread[at] = tr;
+                at++;
+            }
+        }
+
+        // 1) Screen-space contour & intersection pass over structDepth (filtered for 5+ px components).
+        var rawPrimary = new bool[n];
+        var rawCrease = new bool[n];
+        var rawCreaseDeg = new byte[n];
+        var rawTread = new bool[n];
+        float step = 1f / v.Scale, jump = MathF.Max(0.002f, step * 0.75f);
+        float cos12 = MathF.Cos(12f * MathF.PI / 180f);
+        Vector3 FaceView(Vector3 nVec) => Vector3.Dot(nVec, v.Look) > 0f ? -nVec : nVec;
+
+        void Compare(int p, int q, Vector3 across)
+        {
+            int a = structDepth.Face[p], b = structDepth.Face[q];
+            if (a < 0 || b < 0 || a == b || !enabled[a] || !enabled[b]) return;
+            var na = FaceView(normals[a]);
+            var nb = FaceView(normals[b]);
+            float dz = structDepth.Z[q] - structDepth.Z[p];
+            var delta = across * step + v.Look * dz;
+            bool part = groups[a] != groups[b];
+            bool grazing = MathF.Abs(Vector3.Dot(na, v.Look)) < 0.18f || MathF.Abs(Vector3.Dot(nb, v.Look)) < 0.18f;
+            bool gap = (MathF.Abs(Vector3.Dot(na, delta)) > jump && MathF.Abs(Vector3.Dot(nb, delta)) > jump)
+                       || (grazing && MathF.Abs(dz) > MathF.Max(0.008f, 2.2f * step));
+            float dot = Math.Clamp(Vector3.Dot(na, nb), -1f, 1f);
+            bool crease = dot < cos12;
+            if (!part && !gap && !crease) return;
+
+            int dst = structDepth.Z[p] <= structDepth.Z[q] ? p : q;
+            if (isTread[a] || isTread[b])
+            {
+                rawTread[dst] = true;
+                return;
+            }
+            if (part || gap)
+                rawPrimary[dst] = true;
+            if (crease)
+            {
+                byte deg = (byte)Math.Clamp((int)MathF.Round(MathF.Acos(dot) * (180f / MathF.PI)), 1, 180);
+                rawCrease[dst] = true;
+                if (deg > rawCreaseDeg[dst]) rawCreaseDeg[dst] = deg;
+            }
+        }
+
+        for (int y = 0; y < v.Height; y++)
+            for (int x = 0; x < v.Width; x++)
+            {
+                int p = y * v.Width + x;
+                if (x + 1 < v.Width) Compare(p, p + 1, v.Right);
+                if (y + 1 < v.Height) Compare(p, p + v.Width, v.Up);
+            }
+
+        FilterComponents(rawPrimary, v.Width, v.Height, 5, primary);
+        FilterComponents(rawCrease, v.Width, v.Height, 5, new bool[n], rawCreaseDeg, creaseDeg);
+        FilterComponents(rawTread, v.Width, v.Height, 3, fineTread);
+
+        // 2) Continuous vector edges with 3D tangent-plane visibility (open edges, silhouettes, hard creases, fine treads).
+        int first = 0;
+        for (int si = 0; si < shapes.Count; si++)
+        {
+            var s = shapes[si];
+            if (!s.Edges) { first += s.N.Length; continue; }
+            var proj = s.P.Select(v.Project).ToArray();
+            bool hasMicro = s.FaceIsMicroDetail.Length == s.N.Length;
+            bool hasSmooth = s.EdgeIsSmooth.Length == s.E.Count;
+            bool hasHard = s.EdgeHardAngleDeg.Length == s.E.Count;
+
+            for (int ei = 0; ei < s.E.Count; ei++)
+            {
+                var (a, b, f1, f2, _) = s.E[ei];
+                if (hasMicro && s.FaceIsMicroDetail[f1] && (f2 < 0 || s.FaceIsMicroDetail[f2])) continue;
+                bool open = f2 < 0;
+                bool viewSil = !open && MathF.Sign(Vector3.Dot(s.N[f1], v.Look)) != MathF.Sign(Vector3.Dot(s.N[f2], v.Look));
+                bool smooth = hasSmooth && s.EdgeIsSmooth[ei];
+                float hardDeg = hasHard
+                    ? s.EdgeHardAngleDeg[ei]
+                    : (open ? 180f : MathF.Acos(Math.Clamp(Vector3.Dot(s.N[f1], s.N[f2]), -1f, 1f)) * (180f / MathF.PI));
+
+                if (s.IsFineTread)
+                {
+                    if (open || viewSil || (!smooth && hardDeg >= 12f))
+                        Line(structDepth, v, normals, fineTread, null, 0, s, first, proj[a], proj[b], a, b, f1, f2);
+                }
+                else
+                {
+                    if (open || viewSil)
+                        Line(structDepth, v, normals, primary, null, 0, s, first, proj[a], proj[b], a, b, f1, f2);
+                    if (!open && !smooth && hardDeg >= 4f)
+                    {
+                        byte degByte = (byte)Math.Clamp((int)MathF.Round(hardDeg), 1, 180);
+                        Line(structDepth, v, normals, null, creaseDeg, degByte, s, first, proj[a], proj[b], a, b, f1, f2);
+                    }
+                }
+            }
+
+            // 3) Project front-visible < 75 mm micro-detail islands (rivets/bolts) as crisp 1 px dots/outlines.
+            if (hasMicro && !s.IsFineTread)
+            {
+                bool anyMicro = false;
+                for (int f = 0; f < s.FaceIsMicroDetail.Length; f++)
+                    if (s.FaceIsMicroDetail[f]) { anyMicro = true; break; }
+                if (anyMicro)
+                {
+                    var microSolid = new bool[n];
+                    bool drewAny = false;
+                    for (int f = 0; f < s.N.Length; f++)
+                    {
+                        if (!s.FaceIsMicroDetail[f]) continue;
+                        int t0 = f * 3;
+                        drewAny |= RasterizeMicroTri(proj[s.T[t0]], proj[s.T[t0 + 1]], proj[s.T[t0 + 2]],
+                            v.Width, v.Height, structDepth.Z, microSolid);
+                    }
+                    if (drewAny) Outline(microSolid, v.Width, v.Height, micro);
+                }
+            }
+
+            first += s.N.Length;
+        }
+
+        return new CleanFeatureMaps(primary, creaseDeg, fineTread, micro);
+    }
+
+    static bool RasterizeMicroTri(Vector3 a, Vector3 b, Vector3 c, int w, int h, float[] structZ, bool[] microSolid)
+    {
+        float area = (b.X - a.X) * (c.Y - a.Y) - (c.X - a.X) * (b.Y - a.Y);
+        if (MathF.Abs(area) < 1e-6f) return false;
+        int x0 = Math.Max(0, (int)MathF.Floor(MathF.Min(a.X, MathF.Min(b.X, c.X))));
+        int x1 = Math.Min(w - 1, (int)MathF.Ceiling(MathF.Max(a.X, MathF.Max(b.X, c.X))));
+        int y0 = Math.Max(0, (int)MathF.Floor(MathF.Min(a.Y, MathF.Min(b.Y, c.Y))));
+        int y1 = Math.Min(h - 1, (int)MathF.Ceiling(MathF.Max(a.Y, MathF.Max(b.Y, c.Y))));
+        bool drew = false;
+        const float Edge = -1e-4f;
+        for (int y = y0; y <= y1; y++)
+        {
+            float py = y + 0.5f;
+            for (int x = x0; x <= x1; x++)
+            {
+                float px = x + 0.5f;
+                float wa = ((b.X - px) * (c.Y - py) - (c.X - px) * (b.Y - py)) / area;
+                float wb = ((c.X - px) * (a.Y - py) - (a.X - px) * (c.Y - py)) / area;
+                float wc = 1f - wa - wb;
+                if (wa < Edge || wb < Edge || wc < Edge) continue;
+                float d = wa * a.Z + wb * b.Z + wc * c.Z;
+                int p = y * w + x;
+                if (d <= structZ[p] + 0.005f) { microSolid[p] = true; drew = true; }
+            }
+        }
+        return drew;
     }
 
     // ---------- writing on the sheet: a filled box, text, dimensions ----------
@@ -421,16 +784,16 @@ internal static class Drawing
         const int Mark = 12;
         if (y0 == y1)
         {
-            Box(rgb, w, h, x0, y0, x1, y0 + 1, g);
-            Box(rgb, w, h, x0, y0 - Mark, x0 + 1, y0 + Mark, g);
-            Box(rgb, w, h, x1 - 1, y0 - Mark, x1, y0 + Mark, g);
+            Box(rgb, w, h, x0, y0 - 1, x1, y0 + 1, g);
+            Box(rgb, w, h, x0 - 1, y0 - Mark, x0 + 1, y0 + Mark, g);
+            Box(rgb, w, h, x1 - 1, y0 - Mark, x1 + 1, y0 + Mark, g);
             Text(rgb, w, h, text, (x0 + x1 - TextWidth(text, size)) / 2, y0 - Mark - 8 - TextHeight(size), size, g);
         }
         else
         {
-            Box(rgb, w, h, x0, y0, x0 + 1, y1, g);
-            Box(rgb, w, h, x0 - Mark, y0, x0 + Mark, y0 + 1, g);
-            Box(rgb, w, h, x0 - Mark, y1 - 1, x0 + Mark, y1, g);
+            Box(rgb, w, h, x0 - 1, y0, x0 + 1, y1, g);
+            Box(rgb, w, h, x0 - Mark, y0 - 1, x0 + Mark, y0 + 1, g);
+            Box(rgb, w, h, x0 - Mark, y1 - 1, x0 + Mark, y1 + 1, g);
             Text(rgb, w, h, text, x0 - Mark - 10 - TextWidth(text, size), (y0 + y1 - TextHeight(size)) / 2, size, g);
         }
     }
