@@ -28,7 +28,7 @@ if (args.Contains("--assist-only")) { MeshAssistTests.Run(); return; }
 if (args.Contains("--patterns-only")) { PartPatternTests.Run(); return; }
 if (args.Contains("--drawing-only")) { DrawingTests.Run(); return; }
 if (args.Contains("--turret-only")) { TurretDriveTests.Run(); return; }
-if (args.Contains("--v2-only")) { SprocketQoL.Tests.RadialWheelMathTests.Run(); BridgeLoftTests.Run(); CastAndStudioTests.Run(); MicroPolishTests.Run(); ClothOverhaulTests.Run(); FoolproofToolsTests.Run(); ModelingPackTests.Run(); PartPaint2Tests.Run(); BooleanQualityTests.Run(); ViewportToolbarTests.Run(); return; }
+if (args.Contains("--v2-only")) { SprocketQoL.Tests.RadialWheelMathTests.Run(); BridgeLoftTests.Run(); CastAndStudioTests.Run(); MicroPolishTests.Run(); ClothOverhaulTests.Run(); FoolproofToolsTests.Run(); ModelingPackTests.Run(); PartPaint2Tests.Run(); BooleanQualityTests.Run(); ViewportToolbarTests.Run(); PipeStudioTests.Run(); return; }
 if (args.Contains("--clipboard-only")) { SprocketQoL.Tests.ClipboardTests.Run(); return; }
 SprocketQoL.Tests.RadialWheelMathTests.Run();
 BridgeLoftTests.Run();
@@ -40,6 +40,7 @@ ModelingPackTests.Run();
 PartPaint2Tests.Run();
 BooleanQualityTests.Run();
 ViewportToolbarTests.Run();
+PipeStudioTests.Run();
 GameBindingTests.Run();
 PartVisibilityTests.Run();
 FeedbackQolTests.Run();

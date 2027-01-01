@@ -3172,8 +3172,8 @@ public static partial class MeshTools
                 new Tip("Bisect Plane Cut", "Drag a 2D line across the viewport to slice the mesh with an adjustable plane and optional cap."));
             if (isEdge)
             {
-                ui.Button("Tube / Pipe...", Ui.Callback(() => CadGeneratorSessions.StartTube(__instance)),
-                    new Tip("Edge-Path to Tube / Pipe", "Sweep a mitered/filleted pipe along selected edges (as a lightweight New Add-on or In This Mesh)."));
+                ui.Button("Pipe / Exhaust / Cable...", Ui.Callback(() => PipeGizmoSession.Start(__instance)),
+                    new Tip("Pipe, Exhaust & Cable Studio 2.0", "Interactive 3D pipe/exhaust/tow-cable studio with live ● node handles, ◆ bend insertion, ⊕ tip extension, armour click-routing, 8 profiles, 7 end styles, and Ctrl+Z undo."));
                 ui.Button("3D Weld Bead...", Ui.Callback(() => CadGeneratorSessions.StartWeldBead(__instance)),
                     new Tip("3D RHA Weld Bead", "Generate a Stacked-Dime, Smooth Convex, or Concave Torch weld bead along selected edges."));
                 ui.Button("LoopTools: Space", Ui.Callback(() => LoopAndSelectTools.RunSpace(__instance)),

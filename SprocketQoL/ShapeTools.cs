@@ -74,6 +74,8 @@ public static class ShapeTools
                 "Creates a plate-aligned cutter add-on fitted around this part so you can inspect or tweak it before running a Boolean cut."));
             ui.Button("Shrinkwrap Add-on...", Ui.Callback(() => ShrinkwrapSession.Start(__instance)), new Tip("Shrinkwrap / Surface Project",
                 "Project this add-on's vertices onto the nearest surface of other vehicle plates (with 2 mm default Z-fighting guard)."));
+            ui.Button("Pipe / Exhaust / Cable Studio...", Ui.Callback(() => PipeGizmoSession.Start(__instance)), new Tip("Pipe, Exhaust & Cable Studio 2.0",
+                "Launch the interactive 3D Pipe Studio to click-route exhausts, tow cables, grab handles, and hoses directly over tank armour."));
         }
 
         DrawPivotOriginSection(__instance, layout, editor, addon);

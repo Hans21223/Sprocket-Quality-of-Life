@@ -14,7 +14,7 @@ namespace SprocketQoL;
 [BepInDependency(ModApi.Guid, BepInDependency.DependencyFlags.SoftDependency)] // Sprocket Mod API, if installed (ModApi.cs)
 public sealed class Plugin : BasePlugin
 {
-    internal const string Version = "2.0.0";
+    internal const string Version = "2.0.1";
     internal static ManualLogSource ModLog = null!;
     internal static ConfigEntry<bool>? AutoUpdate;
     internal static ConfigEntry<string>? UpdateChannel;
@@ -139,12 +139,12 @@ public sealed class Plugin : BasePlugin
             "Select the closest visible point or edge to your cursor instead of accidentally grabbing distant ones behind a face.");
         HoverMeasurements = Config.Bind("Selection", "Hover measurements", true,
             "Show edge length (mm) and face slope angle (°) next to the cursor while hovering over a structure.");
-        MeshPickRadius = Config.Bind("Selection", "Click radius (pixels)", 12f, new ConfigDescription(
+        MeshPickRadius = Config.Bind("Selection", "Click radius (pixels)", 14f, new ConfigDescription(
             "How close your cursor needs to be to click a point or edge, in screen pixels (stays consistent when zooming).",
-            new AcceptableValueRange<float>(4, 30)));
-        MeshSurfaceAllowance = Config.Bind("Selection", "Surface allowance (mm)", MeshPicking.DefaultSurfaceAllowanceMm, new ConfigDescription(
+            new AcceptableValueRange<float>(4, 35)));
+        MeshSurfaceAllowance = Config.Bind("Selection", "Surface allowance (mm)", 3f, new ConfigDescription(
             "How far behind a plate (in mm) you can still click a nearby seam point or edge without X-ray. 0 = visible only.",
-            new AcceptableValueRange<float>(0, MeshPicking.MaxSurfaceAllowanceMm)));
+            new AcceptableValueRange<float>(0, 25)));
         PredictiveBuild = Config.Bind("Build assist", "Advanced predictive mode", false,
             "Preview nearby snap targets while moving points, edges, or faces. Hold the Apply prediction key (N by default) to snap.");
         PredictionRadius = Config.Bind("Build assist", "Suggestion radius (pixels)", 14f, new ConfigDescription(
@@ -217,8 +217,8 @@ public sealed class Plugin : BasePlugin
                 "Panels/Fullbright brightness" => (0, 100, 5),
                 "Editor/Rotation snap (degrees)" => (0, 45, 0.5),
                 "Editor/Camera speed (percent)" => (1, 100, 1),
-                "Selection/Click radius (pixels)" => (4, 30, 1),
-                "Selection/Surface allowance (mm)" => (0, 5, 0.5),
+                "Selection/Click radius (pixels)" => (4, 35, 1),
+                "Selection/Surface allowance (mm)" => (0, 25, 0.5),
                 "Build assist/Suggestion radius (pixels)" => (4, 40, 1),
                 "Backups/Backups kept" => (0, 500, 10),
                 "Graphics/UI scale (percent)" => (50, 200, 5),

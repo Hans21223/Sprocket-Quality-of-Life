@@ -101,6 +101,21 @@ internal static class ViewportToolbar
 
     static TransformModeSelectUI? nativeTransformBar;
     static OverlaySelectUI? nativeOverlayBar;
+
+    /// Returns Sprocket's active native transform mode index from the bottom-left bar:
+    /// `0` = Scale, `1` = Move, `2` = Rotate (defaults to `1` = Move if unavailable).
+    internal static int ActiveNativeTransformModeIndex
+    {
+        get
+        {
+            if (nativeTransformBar == null || nativeTransformBar.modeButtons == null) return 1;
+            var arr = nativeTransformBar.modeButtons;
+            for (int i = 0; i < arr.Length; i++)
+                if (arr[i].button != null && arr[i].button.State == TabState.Selected)
+                    return i;
+            return 1;
+        }
+    }
     static Canvas? barCanvas;
     static RectTransform? barParent;
     static GameObject? leftRoot;

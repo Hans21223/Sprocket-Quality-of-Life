@@ -75,5 +75,6 @@
     <Compile Include="..\SprocketQoL\PartPaintMath.cs" Link="PartPaintMath.cs" />
     <Compile Include="..\SprocketQoL\BooleanMeshCleaner.cs" Link="BooleanMeshCleaner.cs" />
     <Compile Include="..\SprocketQoL\ViewportToolbarMath.cs" Link="ViewportToolbarMath.cs" />
+    <Compile Include="..\SprocketQoL\PipeBuilderMath.cs" Link="PipeBuilderMath.cs" />
   </ItemGroup>
 </Project>

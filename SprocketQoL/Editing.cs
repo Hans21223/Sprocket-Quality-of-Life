@@ -43,6 +43,8 @@ public sealed class DesignEditor : MonoBehaviour
     private float nextLookup, statusUntil;
     private IntPtr lastTurretTargetPtr;
     private int lastTurretUndo = -1;
+    private string? cachedStubHeaderJson;
+    private int cachedStubHeaderSession = -1;
     internal int LastEditedPart { get; private set; } = -1;
     private bool RecoveryBelongsHere => recoveryTarget != IntPtr.Zero && core?.Target?.Pointer == recoveryTarget && recoverySession == vehicles.Now;
     internal bool CanRestore => recoveryJson != null && !busy && RecoveryBelongsHere;
@@ -695,7 +697,7 @@ public sealed class DesignEditor : MonoBehaviour
                 foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Wheel customizer", RadialWheelCustomizer.Close), ("Mesh tools", MeshTools.LeftEditor),
                              ("Gear speeds", GearSpeeds.LeftEditor), ("Predictive build assist", BuildAssist.LeftEditor), ("Mesh selection", MeshSelection.LeftEditor),
                              ("QoL Workshop", WorkshopLibrary.LeftEditor), ("Tool search", CommandPalette.LeftEditor), ("Part patterns", PartPatterns.LeftEditor),
-                             ("Own paint", PartPaint.LeftEditor), ("Paint studio", PartPaintStudio.LeftEditor), ("Transform orientation", TransformOrientation.LeftEditor), ("Bottom toolbar", ViewportToolbar.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("Tool drag assist", ToolDragAssist.LeftEditor), ("Bridge gizmo", BridgeGizmo.Cancel), ("Cloth session", ClothSession.LeftEditor), ("Boolean session", BooleanSession.LeftEditor), ("Scatter session", ScatterSession.LeftEditor), ("Knife / Bisect", KnifeBisectSession.LeftEditor), ("CAD generators", CadGeneratorSessions.LeftEditor), ("Flush-mount", FlushMountSession.LeftEditor), ("Shrinkwrap", ShrinkwrapSession.LeftEditor), ("3D blueprints", ReferenceBlueprints.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("Drawing Studio", DrawingStudio.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor), ("Turret preview", TurretPreview.LeftEditor) })
+                             ("Own paint", PartPaint.LeftEditor), ("Paint studio", PartPaintStudio.LeftEditor), ("Transform orientation", TransformOrientation.LeftEditor), ("Bottom toolbar", ViewportToolbar.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("Tool drag assist", ToolDragAssist.LeftEditor), ("Bridge gizmo", BridgeGizmo.Cancel), ("Cloth session", ClothSession.LeftEditor), ("Boolean session", BooleanSession.LeftEditor), ("Scatter session", ScatterSession.LeftEditor), ("Knife / Bisect", KnifeBisectSession.LeftEditor), ("CAD generators", CadGeneratorSessions.LeftEditor), ("Pipe Studio", PipeGizmoSession.LeftEditor), ("Flush-mount", FlushMountSession.LeftEditor), ("Shrinkwrap", ShrinkwrapSession.LeftEditor), ("3D blueprints", ReferenceBlueprints.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("Drawing Studio", DrawingStudio.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor), ("Turret preview", TurretPreview.LeftEditor) })
                     Ui.Guard(feature, leave);
             }
         });
@@ -744,6 +746,7 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Scatter session", ScatterSession.Tick);
             Ui.Guard("Knife / Bisect", KnifeBisectSession.Tick);
             Ui.Guard("CAD generators", CadGeneratorSessions.Tick);
+            Ui.Guard("Pipe Studio", PipeGizmoSession.Tick);
             Ui.Guard("Flush-mount", FlushMountSession.Tick);
             Ui.Guard("Shrinkwrap", ShrinkwrapSession.Tick);
             Ui.Guard("3D blueprints", ReferenceBlueprints.Tick);
@@ -754,7 +757,7 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Turret preview", TurretPreview.Update);
             Ui.Guard("Proportional ring tag", MeshTools.UpdateProportionalRingTag);
             Ui.Guard("Rivet assist", RivetAssist.Tick);
-            if (!ToolDragAssist.Active && !KnifeBisectSession.BlocksHotkeys && !CadGeneratorSessions.BlocksHotkeys && !FlushMountSession.BlocksHotkeys && !ShrinkwrapSession.BlocksHotkeys && !ReferenceBlueprints.BlocksHotkeys)
+            if (!ToolDragAssist.Active && !KnifeBisectSession.BlocksHotkeys && !CadGeneratorSessions.BlocksHotkeys && !PipeGizmoSession.BlocksHotkeys && !FlushMountSession.BlocksHotkeys && !ShrinkwrapSession.BlocksHotkeys && !ReferenceBlueprints.BlocksHotkeys)
             {
                 Ui.Guard("Mesh tools keys", MeshTools.Keys);
                 if (!MeshTools.Typing() && !PhotoShot.Capturing && !DrawingSheet.Capturing)
@@ -1187,9 +1190,68 @@ public sealed class DesignEditor : MonoBehaviour
         }
     }
 
+    /// Returns true if the active vehicle currently has at least one add-on (`AddonGuid`) with a valid `PlateStructure`
+    /// that can serve as a duplication template for `CreateCustomAddonInPlace`.
+    internal bool HasTemplateAddon()
+    {
+        if (!ready || core == null) return false;
+        foreach (var o in AllParts())
+        {
+            if (o == null || o.GUID != Conversion.AddonGuid) continue;
+            if (Each(o.Components).Select(c => c?.TryCast<PlateStructure>()).Any(s => s?.Mesh != null))
+                return true;
+        }
+        return false;
+    }
+
+    private PlateStructureMeshBlueprint? BuildSingleMeshBlueprint(
+        IReadOnlyList<System.Numerics.Vector3> localVerts,
+        IReadOnlyList<int[]> faces,
+        int thicknessMm,
+        float smoothAngle,
+        IReadOnlyCollection<(int A, int B)>? hardEdges)
+    {
+        const int stubMeshId = 999991;
+        var vertsList = localVerts as List<System.Numerics.Vector3> ?? localVerts.ToList();
+        var facesList = faces as List<int[]> ?? faces.ToList();
+        var meshData = AddonEdits.MeshData(vertsList, facesList, Math.Clamp(thicknessMm, 1, 500), Math.Clamp(smoothAngle, 0f, 180f), hardEdges);
+
+        // Cache the live vehicle's exact top-level header fields (v, header.gameVersion, etc.) once per session
+        // so Sprocket's VehicleBlueprintSerializer always accepts our minimal 1-mesh stub with zero version errors.
+        if (cachedStubHeaderJson == null || cachedStubHeaderSession != vehicles.Now)
+        {
+            var liveDoc = Conversion.Parse(Snapshot());
+            var headerStub = new System.Text.Json.Nodes.JsonObject();
+            foreach (var kv in liveDoc)
+            {
+                if (kv.Key is "objects" or "blueprints" or "meshes") continue;
+                headerStub[kv.Key] = kv.Value != null ? System.Text.Json.Nodes.JsonNode.Parse(kv.Value.ToJsonString()) : null;
+            }
+            headerStub["objects"] = new System.Text.Json.Nodes.JsonArray();
+            headerStub["blueprints"] = new System.Text.Json.Nodes.JsonArray();
+            headerStub["meshes"] = new System.Text.Json.Nodes.JsonArray();
+            cachedStubHeaderJson = headerStub.ToJsonString();
+            cachedStubHeaderSession = vehicles.Now;
+        }
+
+        var stubDoc = Conversion.Parse(cachedStubHeaderJson);
+        stubDoc["meshes"] = new System.Text.Json.Nodes.JsonArray(
+            new System.Text.Json.Nodes.JsonObject
+            {
+                ["vuid"] = stubMeshId,
+                ["type"] = "plateStructureMesh",
+                ["meshData"] = meshData,
+            });
+
+        serializer ??= new VehicleBlueprintSerializer();
+        var found = Meshes(stubDoc.ToJsonString());
+        found.TryGetValue(stubMeshId, out var meshBp);
+        return meshBp;
+    }
+
     /// Creates a brand-new procedural add-on structure (`AddonGuid`) attached to `parentPartVuid` at identity local
     /// transform (`Vector3.zero`, `Quaternion.identity`) inside ONE undoable VehicleOp group (`Ctrl+Z` / `Ctrl+Y`).
-    /// Used by non-destructive CAD generators (`Tube / Pipe`, `Shell / Spaced Plate`, `3D RHA Weld Bead`).
+    /// Used by non-destructive CAD generators (`Pipe Studio 2.0`, `Shell / Spaced Plate`, `3D RHA Weld Bead`).
     internal bool CreateCustomAddonInPlace(
         string opName,
         string doneMsg,
@@ -1199,7 +1261,8 @@ public sealed class DesignEditor : MonoBehaviour
         int thicknessMm,
         float smoothAngle,
         out int createdVuid,
-        out string? error)
+        out string? error,
+        IReadOnlyCollection<(int A, int B)>? hardEdges = null)
     {
         createdVuid = -1;
         error = null;
@@ -1254,48 +1317,7 @@ public sealed class DesignEditor : MonoBehaviour
             }
 
             // Build a tiny minimal 1-mesh blueprint stub (~2 KB) and deserialize its PlateStructureMeshBlueprint.
-            const int stubMeshId = 999991;
-            var vertsList = localVerts as List<System.Numerics.Vector3> ?? localVerts.ToList();
-            var facesList = faces as List<int[]> ?? faces.ToList();
-            var meshData = AddonEdits.MeshData(vertsList, facesList, Math.Clamp(thicknessMm, 1, 500), Math.Clamp(smoothAngle, 0f, 180f));
-            var stubDoc = new System.Text.Json.Nodes.JsonObject
-            {
-                ["v"] = "0.2",
-                ["name"] = "QoLCustomAddonStub",
-                ["header"] = new System.Text.Json.Nodes.JsonObject { ["name"] = "QoLCustomAddonStub" },
-                ["objects"] = new System.Text.Json.Nodes.JsonArray(),
-                ["blueprints"] = new System.Text.Json.Nodes.JsonArray(),
-                ["meshes"] = new System.Text.Json.Nodes.JsonArray(
-                    new System.Text.Json.Nodes.JsonObject
-                    {
-                        ["vuid"] = stubMeshId,
-                        ["type"] = "plateStructureMesh",
-                        ["meshData"] = meshData,
-                    }),
-            };
-            serializer ??= new VehicleBlueprintSerializer();
-            PlateStructureMeshBlueprint? meshBp = null;
-            try
-            {
-                var found = Meshes(stubDoc.ToJsonString());
-                found.TryGetValue(stubMeshId, out meshBp);
-            }
-            catch
-            {
-                // Fallback: preserve current vehicle's exact top-level header keys via Snapshot + BuildMinimalMeshStubJson.
-                var fullDoc = Conversion.Parse(Snapshot());
-                if (fullDoc["meshes"] is System.Text.Json.Nodes.JsonArray allMeshes)
-                {
-                    allMeshes.Add(new System.Text.Json.Nodes.JsonObject
-                    {
-                        ["vuid"] = stubMeshId,
-                        ["type"] = "plateStructureMesh",
-                        ["meshData"] = System.Text.Json.Nodes.JsonNode.Parse(meshData.ToJsonString())!,
-                    });
-                }
-                var found = MeshesFor(fullDoc.ToJsonString(), new[] { stubMeshId });
-                found.TryGetValue(stubMeshId, out meshBp);
-            }
+            var meshBp = BuildSingleMeshBlueprint(localVerts, faces, thicknessMm, smoothAngle, hardEdges);
             if (meshBp == null)
             {
                 error = "Could not deserialize generated mesh blueprint.";
@@ -1382,6 +1404,125 @@ public sealed class DesignEditor : MonoBehaviour
         {
             error = ex.Message;
             Plugin.ModLog.LogWarning($"CreateCustomAddonInPlace({opName}) failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// Replaces the live mesh of an existing procedural add-on (`addonVuid`) in place (< 3 ms) inside ONE undoable
+    /// synchronous `VehicleOp` (`Ctrl+Z` cleanly restores the previous mesh). Used when re-editing a Pipe Studio add-on.
+    internal bool UpdateCustomAddonMeshFast(
+        int addonVuid,
+        string opName,
+        string doneMsg,
+        IReadOnlyList<System.Numerics.Vector3> localVerts,
+        IReadOnlyList<int[]> faces,
+        int thicknessMm,
+        float smoothAngle,
+        out string? error,
+        IReadOnlyCollection<(int A, int B)>? hardEdges = null)
+    {
+        error = null;
+        if (!ready || busy || core == null || core.Editor?.operations is not { } ops)
+        {
+            error = "Editor is busy or not ready.";
+            return false;
+        }
+        if (localVerts == null || localVerts.Count < 3 || faces == null || faces.Count == 0)
+        {
+            error = "Generated mesh has no valid vertices or faces.";
+            return false;
+        }
+        if (faces.Any(f => f == null || f.Length is < 3 or > 4 || f.Distinct().Count() != f.Length
+                        || f.Any(i => i < 0 || i >= localVerts.Count)))
+        {
+            error = "Generated mesh contains invalid face corners (only 3 or 4 corners allowed).";
+            return false;
+        }
+
+        try
+        {
+            VehicleObject? targetPart = null;
+            foreach (var o in AllParts())
+            {
+                if (o != null && (int)o.VUID == addonVuid) { targetPart = o; break; }
+            }
+            if (targetPart == null)
+            {
+                error = $"Add-on part {addonVuid} was not found in the vehicle.";
+                return false;
+            }
+            var structure = Each(targetPart.Components).Select(c => c?.TryCast<PlateStructure>()).FirstOrDefault(s => s?.Mesh != null);
+            if (structure?.Mesh == null)
+            {
+                error = $"Add-on part {addonVuid} has no plate structure mesh.";
+                return false;
+            }
+
+            string original = Snapshot();
+            int oldMeshId = AddonEdits.MeshIdOf(original, addonVuid);
+            var beforeMap = MeshesFor(original, new[] { oldMeshId });
+            if (!beforeMap.TryGetValue(oldMeshId, out var oldBp) || oldBp == null)
+            {
+                error = "Could not capture previous mesh blueprint for undo.";
+                return false;
+            }
+
+            var newBp = BuildSingleMeshBlueprint(localVerts, faces, thicknessMm, smoothAngle, hardEdges);
+            if (newBp == null)
+            {
+                error = "Could not deserialize updated mesh blueprint.";
+                return false;
+            }
+
+            var liveMesh = structure.Mesh;
+            bool executed = false;
+            int group = ops.GetNewGroupID();
+            var callbacks = new VehicleOperationCallbacks
+            {
+                Execute = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Func<IVehicleOperatorContext, VehicleOPExecutionResult>>(
+                    new Func<IVehicleOperatorContext, VehicleOPExecutionResult>(_ =>
+                    {
+                        try
+                        {
+                            liveMesh.LoadBlueprint(newBp);
+                            structure.RequestMeshRefresh();
+                            executed = true;
+                            if (!string.IsNullOrEmpty(doneMsg)) Say(doneMsg + " Ctrl+Z undoes it.", 6);
+                            return VehicleOPExecutionResult.Executed;
+                        }
+                        catch (Exception ex)
+                        {
+                            Plugin.ModLog.LogError($"{opName}: {ex}");
+                            return VehicleOPExecutionResult.Cancelled;
+                        }
+                    }))!),
+                Revert = Keep(DelegateSupport.ConvertDelegate<Il2CppSystem.Action<IVehicleOperatorContext>>(
+                    new Action<IVehicleOperatorContext>(_ =>
+                    {
+                        try
+                        {
+                            liveMesh.LoadBlueprint(oldBp);
+                            structure.RequestMeshRefresh();
+                        }
+                        catch (Exception ex) { Plugin.ModLog.LogError($"{opName} undo: {ex}"); }
+                    }))!),
+            };
+            var flags = Sprocket.VehicleDesigner.Operations.VehicleOp.InternalOpToVehicleOpFlags(global::Operations.Operation.DefaultFlags)
+                        | VehicleOperationFlags.Undo | VehicleOperationFlags.Redo | VehicleOperationFlags.Register;
+            KeptFor(ops.CreateOp(opName, ref callbacks, flags, group, VehicleOpExecutionMode.Synchronous));
+            if (!executed)
+            {
+                error = "In-place mesh update did not execute.";
+                return false;
+            }
+
+            LastEditedPart = -1;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Plugin.ModLog.LogWarning($"UpdateCustomAddonMeshFast({opName}) failed: {ex.Message}");
             return false;
         }
     }
@@ -2117,6 +2258,7 @@ public sealed class DesignEditor : MonoBehaviour
         Ui.Guard("Scatter session", ScatterSession.LeftEditor);
         Ui.Guard("Knife / Bisect", KnifeBisectSession.LeftEditor);
         Ui.Guard("CAD generators", CadGeneratorSessions.LeftEditor);
+        Ui.Guard("Pipe Studio", PipeGizmoSession.LeftEditor);
         Ui.Guard("Flush-mount", FlushMountSession.LeftEditor);
         Ui.Guard("Shrinkwrap", ShrinkwrapSession.LeftEditor);
         Ui.Guard("3D blueprints", ReferenceBlueprints.LeftEditor);
@@ -2160,6 +2302,7 @@ public sealed class DesignEditor : MonoBehaviour
                 Ui.Guard("Scatter session", ScatterSession.Draw);
                 Ui.Guard("Knife / Bisect", KnifeBisectSession.Draw);
                 Ui.Guard("CAD generators", CadGeneratorSessions.Draw);
+                Ui.Guard("Pipe Studio", PipeGizmoSession.Draw);
                 Ui.Guard("Flush-mount", FlushMountSession.Draw);
                 Ui.Guard("Shrinkwrap", ShrinkwrapSession.Draw);
                 Ui.Guard("3D blueprints", ReferenceBlueprints.Draw);

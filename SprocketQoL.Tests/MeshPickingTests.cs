@@ -174,7 +174,7 @@ static class MeshPickingTests
             Check(AtWorldDistance(9.999f), "scaled or mirrored ray accepts the same one millimetre world seam");
             Check(!AtWorldDistance(9.99f), "scaled or mirrored ray still rejects a ten millimetre world blocker");
         }
-        Check(SurfaceAllowance(-1, 1) == 0 && SurfaceAllowance(99, 1) == SurfaceAllowance(5, 1),
+        Check(SurfaceAllowance(-1, 1) == 0 && SurfaceAllowance(99, 1) == SurfaceAllowance(25, 1),
             "surface allowance is bounded even for a manually edited config");
         foreach (float invalid in new[] { float.NaN, float.NegativeInfinity, float.PositiveInfinity })
             Check(SurfaceAllowance(invalid, 1) == allowance, "invalid configured surface allowance falls back to the default");
@@ -208,6 +208,69 @@ static class MeshPickingTests
         Check(Linked(islands, new[] { 0 }).SetEquals(new[] { 0, 1, 2, 3, 4, 5 }), "select linked follows shared corners across faces");
         Check(Linked(islands, new[] { 8 }).SetEquals(new[] { 6, 7, 8 }) && Linked(islands, new[] { 9 }).SetEquals(new[] { 9 }), "select linked stops at a separate piece; a loose point is just itself");
         Check(Linked(islands, Array.Empty<int>()).Count == 0, "nothing selected: nothing linked");
+
+        // ---------- Better Picking 2.0 tests ----------
+        // 1. Depth-biased scoring prefers foreground vertex over distant background vertex inside radius
+        float fgScore = ComputeDepthBiasedScore(4f, 2f, 2f, 14f, 1f);
+        float bgScore = ComputeDepthBiasedScore(2.5f, 8f, 2f, 14f, 1f);
+        Check(fgScore < bgScore, "ComputeDepthBiasedScore prefers foreground geometry over distant background inside click radius");
+        Check(ComputeDepthBiasedScore(2f, 5f, 2f, 14f, 0f) == 2f, "zero depth bias weight equals pure pixel distance");
+
+        // 2. CornerEndpointPenalty disambiguates 4-way corner edges
+        var cornerO = new Vector2(100, 100);
+        float onAxisPen = CornerEndpointPenalty(cornerO + new Vector2(3, 0), cornerO, cornerO + new Vector2(50, 0), 0.06f);
+        float offAxisPen = CornerEndpointPenalty(cornerO + new Vector2(0, 3), cornerO, cornerO + new Vector2(50, 0), 0.0f);
+        Check(offAxisPen > onAxisPen + 0.5f, "CornerEndpointPenalty penalizes off-axis edges at a shared corner");
+        Check(CornerEndpointPenalty(cornerO + new Vector2(25, 2), cornerO, cornerO + new Vector2(50, 0), 0.5f) == 0f,
+            "CornerEndpointPenalty is zero along the middle of an edge");
+        Check(CornerEndpointPenalty(cornerO, cornerO, cornerO + new Vector2(5, 0), 0.0f) == 0f,
+            "CornerEndpointPenalty is zero on short edges (< 10 px)");
+
+        // 3. RankPointStack two-stage (Stage 1 visible -> Stage 2 occluded)
+        var stackPts = new[]
+        {
+            new ScreenPoint(10, pointer + new Vector2(3, 0), 2f),   // visible foreground
+            new ScreenPoint(20, pointer + new Vector2(1, 0), 9f),   // visible background
+            new ScreenPoint(30, pointer + new Vector2(1, 0), 5f),   // occluded mid
+            new ScreenPoint(40, pointer + new Vector2(1, 0), 12f),  // occluded far
+        };
+        var ptStack = RankPointStack(stackPts, pointer, 14f, h => h.Id is 10 or 20, includeOccludedLayer: true, new PickingOptions(true, 1f, true));
+        Check(ptStack.Count == 4, "RankPointStack returns both Stage 1 and Stage 2 hits");
+        Check(ptStack[0].Hit.Id == 10 && !ptStack[0].IsOccluded, "Stage 1 puts foreground visible point first via depth bias");
+        Check(ptStack[1].Hit.Id == 20 && !ptStack[1].IsOccluded, "Stage 1 keeps remaining visible points before occluded layer");
+        Check(ptStack[2].Hit.Id == 30 && ptStack[2].IsOccluded && ptStack[3].Hit.Id == 40 && ptStack[3].IsOccluded,
+            "Stage 2 sorts behind-plate occluded points front-to-back by depth");
+
+        // 4. RankEdgeStack two-stage + corner disambiguation
+        var stackEdges = new[]
+        {
+            new ScreenEdge(1, cornerO, cornerO + new Vector2(60, 0), 2f, 2f), // horizontal right
+            new ScreenEdge(2, cornerO, cornerO + new Vector2(0, 60), 2f, 2f), // vertical down
+            new ScreenEdge(3, cornerO, cornerO + new Vector2(60, 0), 8f, 8f), // occluded behind
+        };
+        var edgeStack = RankEdgeStack(stackEdges, cornerO + new Vector2(4, 1), 14f, false, h => h.Id != 3, includeOccludedLayer: true, new PickingOptions(true, 1f, true));
+        Check(edgeStack.Count == 3 && edgeStack[0].Hit.Id == 1 && !edgeStack[0].IsOccluded && edgeStack[2].Hit.Id == 3 && edgeStack[2].IsOccluded,
+            "RankEdgeStack picks the on-axis corner edge first and puts occluded edge in Stage 2");
+
+        // 5. CandidateCycle 16 px lock radius when cycled + reverse -1 step
+        var cyc = new CandidateCycle();
+        var ids = new[] { 10, 20, 30 };
+        Check(cyc.Choose("s", new Vector2(100, 100), ids, 0, 1) == 0 && !cyc.HasCycled, "initial cycle starts at index 0");
+        Check(cyc.Choose("s", new Vector2(100, 100), ids, 1, 2) == 1 && cyc.HasCycled, "step +1 advances to index 1 and locks");
+        Check(cyc.Choose("s", new Vector2(110, 105), ids, 0, 3) == 1, "cycled target stays locked within 16 px drift");
+        Check(cyc.Choose("s", new Vector2(110, 105), ids, -1, 4) == 0, "step -1 reverses cleanly back to index 0");
+        Check(cyc.Choose("s", new Vector2(100, 100), ids, -1, 5) == 2, "step -1 wraps cleanly from 0 to last index");
+        Check(cyc.Choose("s", new Vector2(125, 100), ids, 0, 6) == 0 && !cyc.HasCycled, "drift beyond 16 px resets cycle");
+
+        // 6. FindClosestPolygonEdge & IsNarrowSliverFace
+        var quad = new[] { new Vector2(0, 0), new Vector2(100, 0), new Vector2(100, 100), new Vector2(0, 100) };
+        int closestEdge = FindClosestPolygonEdge(quad, new Vector2(50, 96), out float eT, out float eDist);
+        Check(closestEdge == 2 && MathF.Abs(eT - 0.5f) < 1e-4f && MathF.Abs(eDist - 4f) < 1e-4f,
+            "FindClosestPolygonEdge identifies bottom edge and midpoint parameter");
+        var sliverQuad = new[] { new Vector2(0, 0), new Vector2(80, 0), new Vector2(80, 3), new Vector2(0, 3) };
+        Check(IsNarrowSliverFace(sliverQuad, 6f), "IsNarrowSliverFace detects narrow 3 px bevel face");
+        Check(!IsNarrowSliverFace(quad, 6f), "IsNarrowSliverFace rejects normal 100x100 px face");
+
         Console.WriteLine($"MESH_PICKING_TESTS_OK: {checks} checks passed");
     }
 

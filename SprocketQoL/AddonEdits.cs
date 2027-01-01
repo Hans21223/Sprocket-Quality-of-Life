@@ -3123,7 +3123,8 @@ public static class AddonEdits
         return (MeshData(verts, faces, thicknessMm, smooth), faces.Sum(f => Area(verts, f)) * thicknessMm / 1000.0);
     }
 
-    internal static JsonObject MeshData(List<Vector3> verts, List<int[]> faces, int thicknessMm, float smoothAngle)
+    internal static JsonObject MeshData(List<Vector3> verts, List<int[]> faces, int thicknessMm, float smoothAngle,
+        IReadOnlyCollection<(int A, int B)>? hardEdges = null)
     {
         var edges = new List<(int, int)>();
         var seen = new HashSet<(int, int)>();
@@ -3133,6 +3134,13 @@ public static class AddonEdits
                 var e = (Math.Min(f[k], f[(k + 1) % f.Length]), Math.Max(f[k], f[(k + 1) % f.Length]));
                 if (seen.Add(e)) edges.Add(e);
             }
+        HashSet<(int, int)>? hardSet = null;
+        if (hardEdges != null && hardEdges.Count > 0)
+        {
+            hardSet = new HashSet<(int, int)>(hardEdges.Count);
+            foreach (var (a, b) in hardEdges)
+                hardSet.Add((Math.Min(a, b), Math.Max(a, b)));
+        }
         return new JsonObject
         {
             ["v"] = "0.2", ["name"] = null, ["smoothAngle"] = smoothAngle, ["gridSize"] = 1, ["format"] = "freeform",
@@ -3141,7 +3149,7 @@ public static class AddonEdits
                 ["majorVersion"] = 0, ["minorVersion"] = 3,
                 ["vertices"] = new JsonArray(verts.SelectMany(v => new[] { v.X, v.Y, v.Z }).Select(x => (JsonNode?)x).ToArray()),
                 ["edges"] = new JsonArray(edges.SelectMany(e => new[] { e.Item1, e.Item2 }).Select(x => (JsonNode?)x).ToArray()),
-                ["edgeFlags"] = new JsonArray(edges.Select(_ => (JsonNode?)0).ToArray()),
+                ["edgeFlags"] = new JsonArray(edges.Select(e => (JsonNode?)(hardSet != null && hardSet.Contains(e) ? 2 : 0)).ToArray()),
                 ["faces"] = new JsonArray(faces.Select(f => (JsonNode?)new JsonObject
                 {
                     ["v"] = new JsonArray(f.Select(x => (JsonNode?)x).ToArray()),

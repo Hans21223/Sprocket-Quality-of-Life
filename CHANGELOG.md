@@ -1,3 +1,24 @@
+# Quality of Life 2.0.1
+
+### New Features & Overhauls
+
+- **Pipe, Exhaust & Cable Studio 2.0:**
+  - **Interactive 3D Viewport Gizmo:** Grab and drag `●` spine nodes directly in 3D, pull `◆` segment midpoints to insert & bend curves live, drag `⊕` tip handles to extend pipes, or `Shift + Click` / toggle `+ Click-Route` to route pipes and tow cables hugging armour surfaces.
+  - **Native `[Scale] [Move] [Rotate]` Transform Widget Integration:** Switching Sprocket's bottom-left transform mode switches the 3D Red `X` / Green `Y` / Blue `Z` gizmo on the selected `●` pipe node live:
+    - **Move:** Slide the selected node along exact `X`/`Y`/`Z` axes (`Shift` = 0.25× fine, `Ctrl` = 10 mm snap) or grab the center `●` for free / armour-surface glide (`S` / `Alt`).
+    - **Scale:** Flare or taper the selected node's radius (`0.25×–3.0×`), or hold `Shift` to scale the entire pipe's diameter live.
+    - **Rotate:** Drag the 3D `X`/`Y`/`Z` rings to bend/swing the downstream pipe branch around the selected node pivot in 3D, or hold `Shift` (or drag a tip node) to twist rectangular profiles / 45° slash-cut tips (`Ctrl` = 15° snap).
+  - **8 Pipe Profiles & 7 End Fittings:** `Round`, `Hollow Exhaust`, `Box Duct`, `D-Profile Trim`, `Corrugated Hose`, `Twisted Cable`, `Finned Pipe`, and `Channel Bar`, plus `Flat Cap`, `Hollow Bore`, `Rounded Dome`, `Slash Cut 45°`, `Flared Bell`, `Bolted Flange`, `Tow Eye Loop`, mounting clamps, `Mandrel Bent` / `Smooth Spline` / `Catenary Sag` path modes, `+ Branch`, `Close Loop`, `Mirror X`, and in-session `Ctrl+Z` / `Ctrl+Y`.
+  - **Non-Destructive In-Place Creation & Re-Editing:** Spawns pipes as standalone add-on parts (`New Add-on`) or inside the active mesh (`In This Mesh`) in a single `Ctrl+Z` undo step, and remembers pipe spines during the session so you can re-open and tweak any created pipe (`Update Pipe`).
+- **Better Picking 2.0:**
+  - **3D Surface-Depth & Silhouette Awareness:** Prioritizes front-facing, visible vertices, edges, and faces closest to the camera ray so clicks on dense or overlapping tank armour pick what you are actually pointing at instead of buried interior points.
+  - **Sticky Focus, Precision Tuning & Selection Cycling:** Smooth hover stability, configurable pick radius and surface allowance in **Mod Options > Selection**, and cleaner edge/vertex/face disambiguation with selection memory.
+
+### Bug Fixes
+
+- **Fixed `"Unsupported blueprint version"` When Applying Pipe Studio:** Minimal 1-mesh procedural add-on stubs now reuse the live vehicle's exact header & `gameVersion` metadata instead of a hardcoded `"0.2"` stub header.
+- **Migrated CAD Generator Popups to Pure `Update()` Hit-Rects:** Fixed click/scrub responsiveness across `CadGeneratorSessions` and `PipeGizmoSession` with zero `OnGUI` state mutations.
+
 # Quality of Life 2.0.0
 
 Major QoL 2.0 release built for Sprocket 0.2.55+ (Unity 6 HDRP / IL2CPP):

@@ -219,15 +219,25 @@ internal static class ModOptions
 
     static void Selection(IGUIElementDrawer ui, Action redraw)
     {
-        ui.Header("Point and edge selection");
-        Toggle(ui, Plugin.BetterMeshPicking, "Better picking", "Select the closest visible point or edge to your cursor. Turn off for Sprocket's default picker.", redraw: redraw);
-        Slider(ui, Plugin.MeshPickRadius, "Click radius (px)", 4, 30, 1);
-        Slider(ui, Plugin.MeshSurfaceAllowance, "Surface (mm)", 0, 5, 0.5f);
-        Toggle(ui, MeshAssistSettings.HoverHighlight, "Hover highlight", "Highlight the point or edge your click will select.", redraw: redraw);
+        ui.Header("Point, edge & face selection");
+        Toggle(ui, Plugin.BetterMeshPicking, "Better picking", "Select the closest visible point, edge, or face to your cursor. Turn off for Sprocket's default picker.", redraw: redraw);
+        Slider(ui, Plugin.MeshPickRadius, "Click radius (px)", 4, 35, 1);
+        Slider(ui, Plugin.MeshSurfaceAllowance, "Surface (mm)", 0, 25, 0.5f);
+        Toggle(ui, MeshAssistSettings.FrontDepthPriority, "Front depth priority", "Prefer foreground vertices and edges over distant background geometry inside the click radius.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.ThroughPlateCycle, "Through-plate cycle", $"Allow {Keybinds.Shown("cycleSelection")} to step behind front plates without turning on global X-Ray.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.AltScrollCycle, "Alt + Scroll cycle", "Hold Alt and scroll the mouse wheel while hovering overlapping targets to cycle depth layers.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.RespectOtherParts, "Respect other parts", "Prevent clicking mesh vertices hidden behind other vehicle parts (turret, mantlet, add-ons) unless cycled or in X-Ray.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.PartOverlapCycle, "Cycle overlapping parts", $"Press {Keybinds.Shown("cycleSelection")} in Part mode to cycle through overlapping or interior vehicle parts under the cursor.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.HoverHighlight, "Hover highlight", "Highlight the point, edge, or face your click will select.", redraw: redraw);
+        Toggle(ui, MeshAssistSettings.HoverSnapTether, "Cursor snap tether", "Draw a subtle line from the cursor to the exact snapped vertex or edge target.", redraw: redraw);
         Toggle(ui, Plugin.HoverMeasurements, "Hover measure", "Show edge length (mm) and face slope angle (°) next to the cursor in freeform mode.", redraw: redraw);
-        Toggle(ui, MeshAssistSettings.CyclePicking, "Cycle overlaps", $"Press {Keybinds.Shown("cycleSelection")} to cycle between overlapping points or edges.", redraw: redraw);
-        ui.InfoField("Click radius stays the same size on screen at any zoom. Surface allowance grabs seam points slightly behind a plate (0 = visible only).", 2);
-        ResetTabButton(ui, redraw, "Selection", Plugin.BetterMeshPicking, Plugin.MeshPickRadius, Plugin.MeshSurfaceAllowance, MeshAssistSettings.HoverHighlight, Plugin.HoverMeasurements, MeshAssistSettings.CyclePicking);
+        Toggle(ui, MeshAssistSettings.CyclePicking, "Cycle overlaps", $"Press {Keybinds.Shown("cycleSelection")} to cycle between overlapping points, edges, or faces.", redraw: redraw);
+        ui.InfoField("Click radius stays constant on screen at any zoom. Surface allowance grabs seam points slightly behind a plate (0 = visible only).", 2);
+        ResetTabButton(ui, redraw, "Selection",
+            Plugin.BetterMeshPicking, Plugin.MeshPickRadius, Plugin.MeshSurfaceAllowance,
+            MeshAssistSettings.FrontDepthPriority, MeshAssistSettings.ThroughPlateCycle, MeshAssistSettings.AltScrollCycle,
+            MeshAssistSettings.RespectOtherParts, MeshAssistSettings.PartOverlapCycle,
+            MeshAssistSettings.HoverHighlight, MeshAssistSettings.HoverSnapTether, Plugin.HoverMeasurements, MeshAssistSettings.CyclePicking);
     }
 
     static void SnapAssist(IGUIElementDrawer ui, Action redraw)

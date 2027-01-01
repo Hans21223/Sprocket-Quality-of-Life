@@ -175,22 +175,45 @@ public sealed class SelectionSetStore
 }
 
 /// Deliberate target cycling remains stable across repeated native samples in one frame.
+/// Uncycled hover resets after 4 px (`16 sq`); actively cycled targets lock within 16 px (`256 sq`)
+/// so micro hand drift while clicking never snaps back to 1/N. Supports forward (+1) and reverse (-1) stepping.
 public sealed class CandidateCycle
 {
     string scope = "";
     System.Numerics.Vector2 origin;
     int? chosen;
-    int lastAdvance = -1;
-    public int Choose(string context, System.Numerics.Vector2 pointer, IReadOnlyList<int> ids, bool advance, int frame)
+    bool hasCycled;
+    int lastStepFrame = -1;
+
+    public bool HasCycled => hasCycled;
+
+    public int Choose(string context, System.Numerics.Vector2 pointer, IReadOnlyList<int> ids, bool advance, int frame) =>
+        Choose(context, pointer, ids, advance ? 1 : 0, frame);
+
+    public int Choose(string context, System.Numerics.Vector2 pointer, IReadOnlyList<int> ids, int step, int frame)
     {
-        if (context != scope || System.Numerics.Vector2.DistanceSquared(pointer, origin) > 16)
-        { scope = context; origin = pointer; chosen = null; }
-        if (ids.Count == 0) { chosen = null; return -1; }
+        float lockDistSq = hasCycled ? 256f : 16f;
+        if (context != scope || System.Numerics.Vector2.DistanceSquared(pointer, origin) > lockDistSq)
+        {
+            scope = context;
+            origin = pointer;
+            chosen = null;
+            hasCycled = false;
+        }
+        if (ids.Count == 0) { chosen = null; hasCycled = false; return -1; }
         int index = chosen is int selected ? IndexOf(ids, selected) : 0;
-        if (index < 0) index = 0;
-        if (advance && lastAdvance != frame) { index = (index + 1) % ids.Count; lastAdvance = frame; }
-        chosen = ids[index]; return index;
+        if (index < 0) { index = 0; hasCycled = false; }
+        if (step != 0 && lastStepFrame != frame)
+        {
+            index = ((index + step) % ids.Count + ids.Count) % ids.Count;
+            lastStepFrame = frame;
+            origin = pointer;
+            hasCycled = index > 0;
+        }
+        chosen = ids[index];
+        return index;
     }
-    public void Clear() { scope = ""; chosen = null; lastAdvance = -1; }
+
+    public void Clear() { scope = ""; chosen = null; hasCycled = false; lastStepFrame = -1; }
     static int IndexOf(IReadOnlyList<int> ids, int value) { for (int i = 0; i < ids.Count; i++) if (ids[i] == value) return i; return -1; }
 }
