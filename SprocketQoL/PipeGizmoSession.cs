@@ -1,4 +1,5 @@
 using System.Globalization;
+using Sprocket.MeshEditing;
 using Sprocket.PlateMesh;
 using Sprocket.Vehicles;
 using Sprocket.Vehicles.PlateStructures;
@@ -91,6 +92,9 @@ internal static class PipeGizmoSession
     static bool clickRouteMode;
     static bool autoLoopFinish;
     static int autoLoopSnapTargetNode = -1;
+    static bool hasRouteHover;
+    static Vector2 routeHoverGui;
+    static Vector2 routeHoverTipGui;
     static string infoNote = "";
     static string errorNote = "";
     static readonly List<InputAction> suppressedDeleteActions = new();
@@ -310,6 +314,7 @@ internal static class PipeGizmoSession
         gizmoHudText = "";
         gizmoRotateDownstream.Clear();
         autoLoopSnapTargetNode = -1;
+        hasRouteHover = false;
         RestoreNativeDeleteKeys();
         draggingHeader = false;
         scrubbingField = FieldId.None;
@@ -332,6 +337,29 @@ internal static class PipeGizmoSession
 
     // ---------- Spine Seeding ----------
 
+    static PlateStructure? FindPlateStructure(VehicleObject part)
+    {
+        if (part == null) return null;
+        foreach (var c in DesignEditor.Each(part.Components))
+            if (c?.TryCast<PlateStructure>() is { Mesh: { EditMesh: not null } } ps)
+                return ps;
+        return null;
+    }
+
+    static Matrix4x4 StructureToWorldMatrix(PlateStructure ps)
+    {
+        Vector3 o = ps.StructureToWorldSpace(Vector3.zero);
+        Vector3 ex = ps.StructureToWorldSpace(Vector3.right) - o;
+        Vector3 ey = ps.StructureToWorldSpace(Vector3.up) - o;
+        Vector3 ez = ps.StructureToWorldSpace(Vector3.forward) - o;
+        var m = Matrix4x4.identity;
+        m.SetColumn(0, new Vector4(ex.x, ex.y, ex.z, 0f));
+        m.SetColumn(1, new Vector4(ey.x, ey.y, ey.z, 0f));
+        m.SetColumn(2, new Vector4(ez.x, ez.y, ez.z, 0f));
+        m.SetColumn(3, new Vector4(o.x, o.y, o.z, 1f));
+        return m;
+    }
+
     static void ResolveFrame(DesignEditor designer, PlateStructureEditor? e, int partVuid)
     {
         if (e != null && (int)(e.Component?.VehicleObject?.VUID ?? 0) == partVuid && MeshSelection.TryMeshFrame(e, out var f))
@@ -343,18 +371,10 @@ internal static class PipeGizmoSession
         foreach (var part in designer.AllParts())
         {
             if ((int)part.VUID != partVuid) continue;
-            var ps = part.GetComponent<PlateStructure>();
+            var ps = FindPlateStructure(part);
             if (ps != null)
             {
-                Vector3 o = ps.StructureToWorldSpace(Vector3.zero);
-                Vector3 ex = ps.StructureToWorldSpace(Vector3.right) - o;
-                Vector3 ey = ps.StructureToWorldSpace(Vector3.up) - o;
-                Vector3 ez = ps.StructureToWorldSpace(Vector3.forward) - o;
-                var m = Matrix4x4.identity;
-                m.SetColumn(0, new Vector4(ex.x, ex.y, ex.z, 0f));
-                m.SetColumn(1, new Vector4(ey.x, ey.y, ey.z, 0f));
-                m.SetColumn(2, new Vector4(ez.x, ez.y, ez.z, 0f));
-                m.SetColumn(3, new Vector4(o.x, o.y, o.z, 1f));
+                var m = StructureToWorldMatrix(ps);
                 meshToWorld = m;
                 worldToMesh = m.inverse;
                 return;
@@ -692,10 +712,85 @@ internal static class PipeGizmoSession
         localPos = default;
         localNorm = Num.UnitY;
         var ray = cam.ScreenPointToRay(new Vector3(screenPosBottomLeft.x, screenPosBottomLeft.y, 0f));
-        if (!Physics.Raycast(ray, out RaycastHit hit, 200f)) return false;
-        Vector3 liftedW = hit.point + hit.normal * surfaceLift;
+
+        bool found = false;
+        float bestDist = 200f;
+        Vector3 bestHitW = Vector3.zero;
+        Vector3 bestNormW = Vector3.up;
+
+        // 1. Exact EditMesh raycast across all visible PlateStructures on the active vehicle
+        //    (avoids invisible trigger/bounding colliders and stale MeshColliders).
+        var designer = DesignEditor.Instance;
+        if (designer != null && designer.IsReady)
+        {
+            foreach (var part in designer.AllParts())
+            {
+                if (part == null || !part.gameObject.activeInHierarchy) continue;
+                var ps = FindPlateStructure(part);
+                var editMesh = ps?.Mesh?.EditMesh;
+                if (ps == null || editMesh == null || editMesh.faces == null || editMesh.faces.Count == 0) continue;
+
+                Matrix4x4 s2w = StructureToWorldMatrix(ps);
+                Matrix4x4 w2s = s2w.inverse;
+                Vector3 lo = w2s.MultiplyPoint3x4(ray.origin);
+                Vector3 lv = w2s.MultiplyVector(ray.direction);
+                float mag = lv.magnitude;
+                if (!float.IsFinite(mag) || mag <= 1e-6f) continue;
+                Vector3 ld = lv / mag;
+
+                if (!MeshSampling.RaycastFaces(editMesh, lo, ld, bestDist * mag + 0.05f, out MeshSampling.ElementHit fHit, FaceMode.Both))
+                    continue;
+                if (fHit.index < 0 || fHit.index >= editMesh.faces.Count) continue;
+
+                Vector3 hitL = lo + ld * fHit.distance;
+                Vector3 hitW = s2w.MultiplyPoint3x4(hitL);
+                float worldDist = Vector3.Distance(ray.origin, hitW);
+                if (!float.IsFinite(worldDist) || worldDist >= bestDist) continue;
+
+                var face = editMesh.faces[fHit.index];
+                Vector3 fnL = face != null ? face.normal : Vector3.up;
+                Vector3 fnW = s2w.MultiplyVector(fnL);
+                if (fnW.sqrMagnitude < 1e-6f) fnW = -ray.direction;
+                else fnW.Normalize();
+                // Always orient surface normal toward the camera side of the clicked plate
+                if (Vector3.Dot(fnW, ray.direction) > 0f) fnW = -fnW;
+
+                bestDist = worldDist;
+                bestHitW = hitW;
+                bestNormW = fnW;
+                found = true;
+            }
+        }
+
+        // 2. Fallback for non-PlateStructure vehicle parts (mantlets, barrels, wheels, hatches, stowage):
+        //    strictly ignore trigger colliders and anything that does not belong to a VehicleObject!
+        var hits = Physics.RaycastAll(ray, bestDist, ~0, QueryTriggerInteraction.Ignore);
+        if (hits != null)
+        {
+            for (int i = 0; i < hits.Length; i++)
+            {
+                var h = hits[i];
+                var col = h.collider;
+                if (col == null || col.isTrigger || !col.enabled) continue;
+                if (h.distance >= bestDist) continue;
+                var vo = col.GetComponentInParent<VehicleObject>();
+                if (vo == null || !vo.gameObject.activeInHierarchy) continue;
+                // Skip bounding/proxy colliders on PlateStructures — step 1 already raycast their exact EditMesh!
+                if (FindPlateStructure(vo) != null) continue;
+
+                bestDist = h.distance;
+                bestHitW = h.point;
+                bestNormW = h.normal.sqrMagnitude > 1e-6f ? h.normal.normalized : -ray.direction;
+                if (Vector3.Dot(bestNormW, ray.direction) > 0f) bestNormW = -bestNormW;
+                found = true;
+            }
+        }
+
+        if (!found) return false;
+
+        Vector3 liftedW = bestHitW + bestNormW * surfaceLift;
         Vector3 lp = worldToMesh.MultiplyPoint3x4(liftedW);
-        Vector3 ln = worldToMesh.MultiplyVector(hit.normal);
+        Vector3 ln = worldToMesh.MultiplyVector(bestNormW);
         if (ln.sqrMagnitude > 1e-6f) ln.Normalize();
         else ln = Vector3.up;
         localPos = new Num(lp.x, lp.y, lp.z);
@@ -788,6 +883,7 @@ internal static class PipeGizmoSession
         SuppressNativeDeleteKeys();
         BuildPopupLayout();
         autoLoopSnapTargetNode = -1;
+        hasRouteHover = false;
 
         var kb = Keyboard.current;
         var mouse = Mouse.current;
@@ -1069,29 +1165,40 @@ internal static class PipeGizmoSession
         }
 
         // Shift+Left-Click (NEVER Ctrl+Click!) OR plain Left-Click in Click-Route mode appends surface node
-        bool wantRouteClick = mouse.leftButton.wasPressedThisFrame
-            && (clickRouteMode || (kb?.shiftKey.isPressed == true && !kb.ctrlKey.isPressed && !kb.altKey.isPressed));
-        if (wantRouteClick)
+        bool routeActiveNow = clickRouteMode || (kb?.shiftKey.isPressed == true && !kb.ctrlKey.isPressed && !kb.altKey.isPressed);
+        if (routeActiveNow)
         {
-            InputShield.Claim();
             float lift = settings.DiameterMeters * 0.5f + 0.002f;
             if (TryRaycastArmourSurface(cam, mpScreen, lift, out Num lp, out Num ln))
             {
-                PushUndo();
-                int newIdx = nodes.Count;
-                nodes.Add(new PipeNode(lp, 1f, ln));
-                if (branches.Count == 0)
+                Vector3 hitW = meshToWorld.MultiplyPoint3x4(new Vector3(lp.X, lp.Y, lp.Z));
+                Vector3 normW = meshToWorld.MultiplyVector(new Vector3(ln.X, ln.Y, ln.Z));
+                if (normW.sqrMagnitude > 1e-6f) normW.Normalize(); else normW = Vector3.up;
+                if (TryWorldToGui(cam, hitW, out routeHoverGui)
+                    && TryWorldToGui(cam, hitW + normW * 0.08f, out routeHoverTipGui))
                 {
-                    branches.Add(new PipeBranch(new List<int> { newIdx }, Closed: false));
-                    activeBranch = 0;
+                    hasRouteHover = true;
                 }
-                else
+
+                if (mouse.leftButton.wasPressedThisFrame)
                 {
-                    activeBranch = Math.Clamp(activeBranch, 0, branches.Count - 1);
-                    branches[activeBranch].NodeIndices.Add(newIdx);
+                    InputShield.Claim();
+                    PushUndo();
+                    int newIdx = nodes.Count;
+                    nodes.Add(new PipeNode(lp, 1f, ln));
+                    if (branches.Count == 0)
+                    {
+                        branches.Add(new PipeBranch(new List<int> { newIdx }, Closed: false));
+                        activeBranch = 0;
+                    }
+                    else
+                    {
+                        activeBranch = Math.Clamp(activeBranch, 0, branches.Count - 1);
+                        branches[activeBranch].NodeIndices.Add(newIdx);
+                    }
+                    selectedNode = newIdx;
+                    RecomputePreview();
                 }
-                selectedNode = newIdx;
-                RecomputePreview();
             }
         }
     }
@@ -2151,6 +2258,14 @@ internal static class PipeGizmoSession
 
     static void DrawHandlesGl()
     {
+        if (hasRouteHover)
+        {
+            DrawThickLine2D(routeHoverGui, routeHoverTipGui, 2f, SprocketGlTheme.Amber);
+            var hBox = new Rect(routeHoverGui.x - 5f, routeHoverGui.y - 5f, 10f, 10f);
+            SprocketGlTheme.DrawQuad(hBox, new Color(SprocketGlTheme.Amber.r, SprocketGlTheme.Amber.g, SprocketGlTheme.Amber.b, 0.45f));
+            SprocketGlTheme.DrawRectOutline(hBox, SprocketGlTheme.Ink);
+        }
+
         for (int i = 0; i < handles.Count; i++)
         {
             var h = handles[i];

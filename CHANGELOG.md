@@ -1,3 +1,12 @@
+# Quality of Life 2.0.3
+
+### Bug Fixes & Improvements
+
+- **Fixed Pipe Studio Click-Route Placing Nodes Floating in Space:**
+  - Replaced raw `Physics.Raycast` (which hit invisible trigger/bounding-box colliders around turrets, stowage baskets, hatches, and terrain) with exact 3D `EditMesh` face raycasting (`MeshSampling.RaycastFaces`) across all visible vehicle `PlateStructure`s, plus a non-trigger vehicle-part fallback (`QueryTriggerInteraction.Ignore`) for mantlets, barrels, wheels, hatches, and stowage.
+  - Fixed `PlateStructure` frame resolution (`ResolveFrame`) to look up `PlateStructure` via `VehicleObject.Components` (`StructureToWorldSpace`) so pipe nodes on rotated turrets and add-ons stay locked directly to the armour surface.
+  - Added a live 3D amber surface-target reticle + normal tick while in `+ Click-Route` mode (or holding `Shift`) so you can see the exact surface placement point before clicking.
+
 # Quality of Life 2.0.2
 
 ### New Features & Overhauls
