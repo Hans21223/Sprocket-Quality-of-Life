@@ -31,6 +31,7 @@ public static class PipeStudioTests
         TestTJunctionManifoldAndFittings();
         TestMirrorXOutwardWinding();
         TestSafeBackingThicknessAndHardEdgeFlags();
+        TestVBendAnglesAndPathModesNoSqueeze();
         Console.WriteLine($"PIPE_STUDIO_TESTS_OK: {checks} checks");
     }
 
@@ -275,5 +276,70 @@ public static class PipeStudioTests
         var flags = md["mesh"]!["edgeFlags"]!.AsArray().Select(n => n!.GetValue<int>()).ToList();
         Check(flags.Contains(2), "AddonEdits.MeshData must emit Hard (2) edgeFlags for PipeBuilderMath.HardEdges");
         Check(flags.Contains(0), "AddonEdits.MeshData must emit Smooth (0) edgeFlags for non-hard edges");
+    }
+
+    static void TestVBendAnglesAndPathModesNoSqueeze()
+    {
+        const float diam = 0.06f;
+        const int sides = 10;
+
+        foreach (float turnDeg in new[] { 30f, 60f, 90f, 120f, 150f })
+        {
+            float rad = turnDeg * (MathF.PI / 180f);
+            var nodes = new List<PipeBuilderMath.PipeNode>
+            {
+                new(new Vector3(0f, 0.5f, 0f)),
+                new(new Vector3(0f, 0.5f, 0.6f)),
+                new(new Vector3(0.6f * MathF.Sin(rad), 0.5f, 0.6f + 0.6f * MathF.Cos(rad))),
+            };
+            var branches = new List<PipeBuilderMath.PipeBranch> { new(new List<int> { 0, 1, 2 }) };
+
+            foreach (PipeBuilderMath.PipePathMode mode in Enum.GetValues<PipeBuilderMath.PipePathMode>())
+            {
+                foreach (int spanSegs in new[] { 4, 16 })
+                {
+                    var settings = new PipeBuilderMath.PipeSettings(
+                        Profile: PipeBuilderMath.PipeProfileKind.Round,
+                        PathMode: mode,
+                        DiameterMeters: diam,
+                        Sides: sides,
+                        BendRadiusMeters: 0.08f,
+                        SpanSegments: spanSegs,
+                        SagMeters: mode == PipeBuilderMath.PipePathMode.CatenarySag ? 0.04f : 0f);
+                    var res = PipeBuilderMath.Build(nodes, branches, settings);
+                    string tag = $"VBend-{turnDeg:0}deg-{mode}-s{spanSegs}";
+                    ValidateResult(res, tag);
+
+                    var spine = res.SampledSpines[0];
+                    int rc = spine.Count;
+                    // Verify apex ring diameter >= 92% of nominal diameter (zero inner-bend crush!)
+                    int midRing = rc / 2;
+                    float minSpan = float.MaxValue;
+                    for (int k = 0; k < sides / 2; k++)
+                    {
+                        float d = Vector3.Distance(res.Vertices[midRing * sides + k], res.Vertices[midRing * sides + k + sides / 2]);
+                        if (d < minSpan) minSpan = d;
+                    }
+                    Check(minSpan >= diam * 0.92f, $"{tag}: apex diameter squeezed to {minSpan * 1000f:0.0} mm (< 92% of {diam * 1000f:0.0} mm)");
+
+                    // Verify zero backward-crossing quads along the swept rings!
+                    for (int i = 0; i + 1 < rc; i++)
+                    {
+                        var segT = Vector3.Normalize(spine[i + 1] - spine[i]);
+                        for (int k = 0; k < sides; k++)
+                        {
+                            float step = Vector3.Dot(res.Vertices[(i + 1) * sides + k] - res.Vertices[i * sides + k], segT);
+                            Check(step >= -1e-4f, $"{tag}: backward-crossing quad at ring {i} seg {k} (step={step:0.00000})");
+                        }
+                    }
+
+                    if (mode == PipeBuilderMath.PipePathMode.SharpMiter)
+                    {
+                        // SharpMiter must mark circumferential hard edges around the interior miter corner!
+                        Check(res.HardEdges.Count >= sides * 3, $"{tag}: expected miter corner hard edges (got {res.HardEdges.Count})");
+                    }
+                }
+            }
+        }
     }
 }

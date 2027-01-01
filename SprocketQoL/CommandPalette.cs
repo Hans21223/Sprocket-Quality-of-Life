@@ -73,6 +73,7 @@ internal static class CommandPalette
     {
         yield return new("Workshop/Open", "Workshop", "Open QoL Workshop (presets, saved parts, recovery)", Keybinds.Shown("workshop"), true, "", WorkshopLibrary.Open);
         yield return new("Capture/DrawingStudio", "Capture", "Drawing Studio (live blueprint preview & style presets)", Keybinds.Shown("drawingStudio"), true, "", DrawingStudio.Open);
+        yield return new("Mesh/RivetStudio", "Mesh", "Rivet Studio 2.0 (plate perimeter, seam rows, bolt rings & profiles)", "", true, "", () => RivetStudioSession.Open(Hotkeys.Current));
         bool parts = DesignEditor.Instance?.SelectedParts().Count > 0;
         yield return new("Patterns/Open", "Parts", "Repeat selected parts (line or circle)", "", parts, "Select attached parts to repeat first.", PartPatterns.Open);
 

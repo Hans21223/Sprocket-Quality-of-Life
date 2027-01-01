@@ -88,7 +88,7 @@ internal static class FeedbackQolMath
 /// #7: Pure rivet mirror diffing and face matching for Symmetry mode, tested offline.
 internal static class RivetMirrorMath
 {
-    internal const int MaxMirrorEditsPerOp = 64;
+    internal const int MaxMirrorEditsPerOp = 4096;
 
     internal sealed record Node(int Index, Vector3 Pos, int FaceIndex, byte Profile, int Next, int Prev, bool IsGenerated = false);
     internal sealed record AddedNode(int SourceIndex, Vector3 MirroredPos, int MirroredFaceIndex, byte Profile);
@@ -116,13 +116,70 @@ internal static class RivetMirrorMath
         return best;
     }
 
+    /// Finds the mirrored face index: tries centroid match first, then falls back to 3D point-in-face + mirrored-normal
+    /// matching (`20°` normal cone, `pointPlaneTol` plane distance) so centered X=0 glacis/roof plates and
+    /// asymmetrically Boolean-cut plates mirror reliably!
+    internal static int FindMirrorFaceWithFallback(
+        int sourceFaceIndex,
+        Vector3 mirroredPos,
+        IReadOnlyList<Vector3> faceCentroids,
+        IReadOnlyList<RivetBuilderMath.FacePoly>? allFaces = null,
+        float faceTol = 0.01f,
+        float pointPlaneTol = 0.006f)
+    {
+        int byCentroid = FindMirrorFace(sourceFaceIndex, mirroredPos, faceCentroids, faceTol);
+        if (byCentroid >= 0)
+        {
+            // If allFaces is provided, verify the centroid-matched face actually contains mirroredPos
+            // (or fallback if an asymmetric Boolean cut shifted centroids).
+            if (allFaces == null) return byCentroid;
+            for (int i = 0; i < allFaces.Count; i++)
+                if (allFaces[i].FaceIndex == byCentroid && RivetBuilderMath.PointInFacePoly(allFaces[i], mirroredPos, pointPlaneTol, 0.004f))
+                    return byCentroid;
+        }
+        if (allFaces == null || allFaces.Count == 0) return byCentroid;
+
+        Vector3? expectedNormal = null;
+        for (int i = 0; i < allFaces.Count; i++)
+        {
+            if (allFaces[i].FaceIndex == sourceFaceIndex)
+            {
+                var n = allFaces[i].Normal;
+                if (n.LengthSquared() > 1e-10f)
+                    expectedNormal = Vector3.Normalize(MirrorX(n));
+                break;
+            }
+        }
+
+        float minDot = MathF.Cos(20f * (MathF.PI / 180f));
+        int bestFace = -1;
+        float bestPlaneDist = pointPlaneTol;
+
+        for (int i = 0; i < allFaces.Count; i++)
+        {
+            var f = allFaces[i];
+            if (f.Corners.Length < 3) continue;
+            var fn = f.Normal.LengthSquared() > 1e-10f ? Vector3.Normalize(f.Normal) : Vector3.UnitY;
+            if (expectedNormal is { } exp && Vector3.Dot(fn, exp) < minDot) continue;
+            if (!RivetBuilderMath.PointInFacePoly(f, mirroredPos, pointPlaneTol, 0.004f)) continue;
+            float pd = MathF.Abs(Vector3.Dot(mirroredPos - f.Corners[0], fn));
+            if (pd <= bestPlaneDist)
+            {
+                bestPlaneDist = pd;
+                bestFace = f.FaceIndex;
+            }
+        }
+        return bestFace >= 0 ? bestFace : byCentroid;
+    }
+
     internal static Plan Compute(
         IReadOnlyList<Node> initial,
         IReadOnlyList<Node> final,
         IReadOnlyList<Vector3> faceCentroids,
         float posTol = 0.002f,
         float centerTol = 0.002f,
-        float faceTol = 0.01f)
+        float faceTol = 0.01f,
+        IReadOnlyList<RivetBuilderMath.FacePoly>? allFaces = null)
     {
         float posTolSq = posTol * posTol;
         var adds = new List<AddedNode>();
@@ -167,7 +224,7 @@ internal static class RivetMirrorMath
             if (alreadyAtMirror >= 0) { movedPartners.Add(alreadyAtMirror); continue; }
             int partner = FindNear(finalManual, MirrorX(old.Pos), excludeIndex: n.Index);
             if (partner < 0 || !movedPartners.Add(partner)) continue;
-            int mirrorFace = FindMirrorFace(n.FaceIndex, mp, faceCentroids, faceTol);
+            int mirrorFace = FindMirrorFaceWithFallback(n.FaceIndex, mp, faceCentroids, allFaces, faceTol);
             if (mirrorFace < 0) continue;
             moves.Add(new MovedNode(partner, mp, mirrorFace));
         }
@@ -194,7 +251,7 @@ internal static class RivetMirrorMath
                 mirrorOf[n.Index] = (queuedIdx, true);
                 continue;
             }
-            int mirrorFace = FindMirrorFace(n.FaceIndex, mp, faceCentroids, faceTol);
+            int mirrorFace = FindMirrorFaceWithFallback(n.FaceIndex, mp, faceCentroids, allFaces, faceTol);
             if (mirrorFace < 0) continue;
             int addSlot = adds.Count;
             adds.Add(new AddedNode(n.Index, mp, mirrorFace, n.Profile));

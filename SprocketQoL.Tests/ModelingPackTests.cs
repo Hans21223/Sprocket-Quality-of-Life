@@ -152,6 +152,81 @@ public static class ModelingPackTests
                 CadGenerators.WeldBeadStyle.StackedDime, widthMeters: 0.02f, heightMeters: 0.006f, ripplePitchMeters: 0.01f, crossSegs: 4);
             Check(string.IsNullOrEmpty(bead.Error), $"WeldBeadAlongEdges ok: {bead.Error}");
             AssertValidTriQuadMesh(bead.Vertices, bead.Faces, "WeldBeadAlongEdges");
+
+            // Verify TubeAlongEdges outward winding (positive signed volume on closed tube)
+            {
+                var tubeVerts = new List<Vector3> { new(0, 0, 0), new(0, 0, 1) };
+                var woundTube = CadGenerators.TubeAlongEdges(tubeVerts, new[] { (0, 1) }, diameterMeters: 0.08f, sides: 10, capEnds: true);
+                Check(string.IsNullOrEmpty(woundTube.Error), $"TubeAlongEdges ok: {woundTube.Error}");
+                double vol = 0;
+                foreach (var f in woundTube.Faces)
+                    for (int k = 1; k + 1 < f.Length; k++)
+                        vol += Vector3.Dot(woundTube.Vertices[f[0]], Vector3.Cross(woundTube.Vertices[f[k]], woundTube.Vertices[f[k + 1]])) / 6.0;
+                Check(vol > 1e-4, $"TubeAlongEdges must have outward winding (positive volume, got {vol:0.00000})");
+            }
+
+            // Verify WeldBeadAlongEdges outward normals + end-caps across top, underside, sloped, opposing-normal fallback, flipSide, and mirrorX!
+            {
+                void CheckBeadWinding(CadGenerators.GeneratedMesh gm, Vector3 expectedOutward, Vector3 tangDir, string label)
+                {
+                    Check(string.IsNullOrEmpty(gm.Error), $"{label}: {gm.Error}");
+                    AssertValidTriQuadMesh(gm.Vertices, gm.Faces, label);
+                    Check(gm.Faces.Any(f => f.Length == 3), $"{label}: open weld ends must be sealed with end-cap triangles");
+                    foreach (var f in gm.Faces)
+                    {
+                        var fn = HoleRing.Normal(f.Select(vi => gm.Vertices[vi]).ToList());
+                        Check(fn.LengthSquared() > 1e-12f, $"{label}: non-zero face normal");
+                        if (f.Length == 4)
+                            Check(Vector3.Dot(fn, expectedOutward) > 0f, $"{label}: bead quad normal must face outward ({fn} vs {expectedOutward})");
+                        else
+                        {
+                            // End-cap triangle faces either -tangDir or +tangDir
+                            Check(MathF.Abs(Vector3.Dot(Vector3.Normalize(fn), tangDir)) > 0.7f, $"{label}: end-cap triangle normal must face along weld end axis");
+                        }
+                    }
+                }
+
+                // 1) Top flat plate (normal +Y)
+                var topPos = new List<Vector3> { new(0.2f, 0.5f, 0), new(0.2f, 0.5f, 1), new(1.2f, 0.5f, 1), new(1.2f, 0.5f, 0) };
+                var topFaces = new List<int[]> { new[] { 0, 1, 2, 3 } };
+                var topBead = CadGenerators.WeldBeadAlongEdges(topPos, topFaces, new[] { (0, 1) },
+                    CadGenerators.WeldBeadStyle.SmoothConvex, 0.02f, 0.006f, 0.01f, 4);
+                CheckBeadWinding(topBead, Vector3.UnitY, Vector3.UnitZ, "WeldBead-Top");
+
+                // 2) Flipped side (normal -Y)
+                var flipBead = CadGenerators.WeldBeadAlongEdges(topPos, topFaces, new[] { (0, 1) },
+                    CadGenerators.WeldBeadStyle.SmoothConvex, 0.02f, 0.006f, 0.01f, 4, flipSide: true);
+                CheckBeadWinding(flipBead, -Vector3.UnitY, Vector3.UnitZ, "WeldBead-Flipped");
+
+                // 3) Underside plate (normal -Y)
+                var underFaces = new List<int[]> { new[] { 0, 3, 2, 1 } };
+                var underBead = CadGenerators.WeldBeadAlongEdges(topPos, underFaces, new[] { (0, 1) },
+                    CadGenerators.WeldBeadStyle.SmoothConvex, 0.02f, 0.006f, 0.01f, 4);
+                CheckBeadWinding(underBead, -Vector3.UnitY, Vector3.UnitZ, "WeldBead-Underside");
+
+                // 4) Sloped corner (dihedral bisector (+1, +1, 0))
+                var slopedOut = Vector3.Normalize(new Vector3(1, 1, 0));
+                var slopedBead = CadGenerators.WeldBeadAlongEdges(cornerPos, cornerFaces, new[] { (0, 1) },
+                    CadGenerators.WeldBeadStyle.SmoothConvex, 0.02f, 0.006f, 0.01f, 4);
+                CheckBeadWinding(slopedBead, slopedOut, Vector3.UnitZ, "WeldBead-Sloped");
+
+                // 5) Opposing-normal fallback (two back-to-back faces on underside at Y = -1, mesh centroid at (0, 0, 0.5) -> must point -Y away from centroid!)
+                var oppPos = new List<Vector3>
+                {
+                    new(0f, -1f, 0f), new(0f, -1f, 1f), new(1f, -1f, 1f), new(1f, -1f, 0f),
+                    new(-1f, 2f, 0.5f), new(-1f, 2f, 0.5f), // balances X centroid to 0 and lifts Y centroid above -1
+                };
+                var oppFaces = new List<int[]> { new[] { 0, 1, 2, 3 }, new[] { 0, 3, 2, 1 } };
+                var oppBead = CadGenerators.WeldBeadAlongEdges(oppPos, oppFaces, new[] { (0, 1) },
+                    CadGenerators.WeldBeadStyle.SmoothConvex, 0.02f, 0.006f, 0.01f, 4);
+                CheckBeadWinding(oppBead, -Vector3.UnitY, Vector3.UnitZ, "WeldBead-OpposingFallback");
+
+                // 6) MirrorX: both +X and -X halves must have outward +Y normals!
+                var mirrorBead = CadGenerators.WeldBeadAlongEdges(topPos, topFaces, new[] { (0, 1) },
+                    CadGenerators.WeldBeadStyle.SmoothConvex, 0.02f, 0.006f, 0.01f, 4, flipSide: false, mirrorX: true);
+                CheckBeadWinding(mirrorBead, Vector3.UnitY, Vector3.UnitZ, "WeldBead-MirrorX");
+                Check(mirrorBead.Vertices.Any(v => v.X > 0.1f) && mirrorBead.Vertices.Any(v => v.X < -0.1f), "WeldBead-MirrorX creates both +X and -X sides");
+            }
         }
 
         // 5) LoopAndSelectTools: RelaxTaubin, SpaceArcLength, ArcBend, ShortestPath, EdgeRing, RegionToBoundaryLoop, Grow/Shrink, Checker

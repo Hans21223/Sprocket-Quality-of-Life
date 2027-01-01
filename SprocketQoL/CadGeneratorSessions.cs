@@ -81,6 +81,8 @@ internal static class CadGeneratorSessions
     static int weldCrossSegs = 4;
     static int weldThickMm = 1;
     static int weldOutputMode;
+    static bool weldFlipSide;
+    static bool weldMirrorX;
 
     // Spin / Lathe (also exposed for ToolDragAssist)
     internal static CadGenerators.LatheAxis SpinAxis = CadGenerators.LatheAxis.PartY;
@@ -164,6 +166,11 @@ internal static class CadGeneratorSessions
         snapEdges = new List<(int A, int B)>(view.SelectedEdges);
         snapSelFaces = new HashSet<int>(view.SelectedFaces);
         snapSelPts = new HashSet<int>(view.SelectedPoints);
+        if (nextMode == Mode.WeldBead)
+        {
+            weldFlipSide = false;
+            weldMirrorX = e.meshEditor.Symmetry;
+        }
         MeshSelection.TryMeshFrame(e, out meshToWorld);
         RecomputePreview();
     }
@@ -204,7 +211,7 @@ internal static class CadGeneratorSessions
                 Mode.WeldBead => CadGenerators.WeldBeadAlongEdges(
                     snapPos, snapFaces, snapEdges,
                     weldStyle, weldWidthMm / 1000f, weldHeightMm / 1000f,
-                    weldPitchMm / 1000f, weldCrossSegs),
+                    weldPitchMm / 1000f, weldCrossSegs, weldFlipSide, weldMirrorX),
                 Mode.Spin => CadGenerators.SpinLatheMesh(
                     snapPos, snapEdges, snapSelPts,
                     SpinAxis, SpinAngleDeg, SpinSteps,
@@ -395,7 +402,7 @@ internal static class CadGeneratorSessions
         int rowCount = mode switch
         {
             Mode.Shell => 5,
-            Mode.WeldBead => 7,
+            Mode.WeldBead => 9,
             Mode.Spin => 5,
             _ => 4,
         };
@@ -452,6 +459,8 @@ internal static class CadGeneratorSessions
             AddScrub("Ripple pitch (mm)", $"{weldPitchMm:0}", FieldId.WeldPitchMm, weldPitchMm, 4f, 40f, 2f, 1f, 5f, v => { weldPitchMm = MathF.Round(v); RecomputePreview(); });
             AddScrub("Cross segs", weldCrossSegs.ToString(CultureInfo.InvariantCulture), FieldId.WeldCrossSegs, weldCrossSegs, 2f, 6f, 1f, 1f, 1f, v => { weldCrossSegs = Math.Clamp((int)MathF.Round(v), 2, 6); RecomputePreview(); });
             AddScrub("Thick (mm)", $"{weldThickMm}", FieldId.WeldThickMm, weldThickMm, 1f, 20f, 1f, 1f, 5f, v => { weldThickMm = Math.Clamp((int)MathF.Round(v), 1, 20); });
+            AddBtn(weldFlipSide ? "Side:  ‹  Flipped  ›" : "Side:  ‹  Outward  ›", () => { weldFlipSide = !weldFlipSide; RecomputePreview(); });
+            AddBtn(weldMirrorX ? "Mirror X:  ON" : "Mirror X:  OFF", () => { weldMirrorX = !weldMirrorX; RecomputePreview(); });
         }
         else if (mode == Mode.Spin)
         {

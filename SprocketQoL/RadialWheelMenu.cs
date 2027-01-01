@@ -127,6 +127,7 @@ internal static class RadialWheelMenu
             if (!trigger.wasPressedThisFrame || !RightClickMenu.Held()) return;
             if (Time.frameCount - Hotkeys.TransformFrame <= 2 || MeshTools.Typing()
                 || PipeGizmoSession.PointerOver || PipeGizmoSession.ConsumesViewportClick
+                || RivetStudioSession.PointerOver || RivetStudioSession.ConsumesViewportClick
                 || UnityEngine.EventSystems.EventSystem.current?.IsPointerOverGameObject() == true) return;
 
             activeContext = DetectContext();
@@ -1119,6 +1120,7 @@ internal static class RadialWheelMenu
             new("mesh.poke", "Poke Face", "Mesh", false, () => { if (Hotkeys.Current is { } e) MeshTools.RunPopupTool(e, ToolId.PokeFace); }),
             new("mesh.spin_lathe", "Spin / Lathe", "Mesh", false, () => { if (Hotkeys.Current is { } e) MeshTools.RunPopupTool(e, ToolId.SpinLathe); }),
             new("mesh.tube_pipe", "Pipe / Cable", "Mesh", false, () => PipeGizmoSession.Start(Hotkeys.Current)),
+            new("mesh.rivet_studio", "Rivet Studio 2.0", "Mesh", false, () => RivetStudioSession.Open(Hotkeys.Current)),
             new("mesh.shell_offset", "Shell / Plate", "Mesh", false, () => { if (Hotkeys.Current is { } e) CadGeneratorSessions.StartShell(e); }),
             new("mesh.weld_bead", "Weld Bead", "Mesh", false, () => { if (Hotkeys.Current is { } e) CadGeneratorSessions.StartWeldBead(e); }),
             new("mesh.relax", "Relax", "Mesh", false, () => { if (Hotkeys.Current is { } e) MeshTools.RunPopupTool(e, ToolId.Relax); }),

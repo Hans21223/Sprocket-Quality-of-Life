@@ -44,13 +44,19 @@ internal static class RivetAssist
     static bool loggedMode, loggedHoverHit, loggedDragPreview, loggedSnap, loggedBoxDelete;
 
     static BoxState boxState = BoxState.Off;
+    static bool boxFrontOnly = true;
     static Vector2? boxStart;
     static Vector2 boxCurrent;
     static readonly List<Vector2> boxPrimaryScreen = new();
     static readonly List<Vector2> boxMirrorScreen = new();
     static readonly List<int> boxDeleteDescending = new();
 
+    static Rect studioPillRect;
+    static bool showStudioPill;
+    static GUIStyle? pillBtnStyle;
+
     internal static bool BoxDeleteActive => boxState != BoxState.Off;
+    internal static bool PointerOver { get; private set; }
 
     internal static void LeftEditor()
     {
@@ -108,11 +114,11 @@ internal static class RivetAssist
         if (mesh == null || map == null) return;
 
         int faceIdx = addOp.originFace;
-        N3 faceNormal = ReadFaceNormal(mesh, faceIdx, out _);
+        N3 faceNormal = ReadFaceNormal(mesh, faceIdx, out var faceCorners);
         if (faceNormal == N3.Zero) return;
 
         var existing = ReadFaceRivets(map, faceIdx, excludeA: addOp.originNodeIndex, excludeB: addOp.endNodeIndex);
-        var (snapped, tag) = RivetAssistMath.SnapStartPoint(ToNum(addOp.origin), faceNormal, existing);
+        var (snapped, tag) = RivetAssistMath.SnapStartPoint(ToNum(addOp.origin), faceNormal, existing, faceCorners: faceCorners);
         if (tag.Length > 0)
         {
             addOp.origin = ToUnity(snapped);
@@ -256,7 +262,7 @@ internal static class RivetAssist
         if (editor == null || mesh == null || structure == null) return;
 
         int faceIdx = op.FaceIndex;
-        N3 faceNormal = ReadFaceNormal(mesh, faceIdx, out _);
+        N3 faceNormal = ReadFaceNormal(mesh, faceIdx, out var faceCorners);
         var existing = ReadFaceRivets(map, faceIdx, excludeA: op.NodeIndex, excludeB: -1);
 
         N3 pos = ToNum(op.Position);
@@ -265,7 +271,7 @@ internal static class RivetAssist
         bool altHeld = Keyboard.current?.altKey.isPressed == true;
         if (wantSnap && !altHeld && faceNormal != N3.Zero)
         {
-            (pos, snapTag) = RivetAssistMath.SnapPoint(pos, faceNormal, existing);
+            (pos, snapTag) = RivetAssistMath.SnapPoint(pos, faceNormal, existing, faceCorners: faceCorners);
             op.Position = ToUnity(pos);
             if (snapTag.Length > 0)
             {
@@ -344,10 +350,13 @@ internal static class RivetAssist
             snapTag);
     }
 
-    /// Runs per frame from DesignEditor.Update: handles `B` box-select delete in rivet mode
-    /// and 100% read-only hover preview when in Rivet Add mode.
+    /// Runs per frame from DesignEditor.Update: handles `B` box-select delete/restyle, `Ctrl+Scroll` spacing,
+    /// `[Rivet Studio 2.0]` launcher pill, and 100% read-only hover preview when in Rivet Add mode.
     internal static void Tick()
     {
+        PointerOver = false;
+        showStudioPill = false;
+
         var rivetEditor = ActiveRivetEditor();
         var editor = Hotkeys.Current;
         var structure = editor?.Component?.TryCast<PlateStructure>();
@@ -365,7 +374,28 @@ internal static class RivetAssist
             Plugin.ModLog.LogInfo($"Rivet assist: detected rivet mode ({rivetEditor.Mode})");
         }
 
-        // --- 1. `B` Box-Select Delete in Rivet Mode ---
+        // Compact clickable [Rivet Studio 2.0] pill when native Rivet mode is active and Studio isn't open
+        if (!RivetStudioSession.Active && !EditorModal.BlocksInput)
+        {
+            showStudioPill = true;
+            studioPillRect = new Rect(Screen.width - 178f, 52f, 156f, 26f);
+            if (Mouse.current is { } pm)
+            {
+                var mpGui = new Vector2(pm.position.ReadValue().x, Screen.height - pm.position.ReadValue().y);
+                if (studioPillRect.Contains(mpGui))
+                {
+                    PointerOver = true;
+                    InputShield.Claim();
+                    if (pm.leftButton.wasPressedThisFrame)
+                    {
+                        RivetStudioSession.Open(editor);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // --- 1. `B` Box-Select Delete / Restyle in Rivet Mode ---
         if (boxState == BoxState.Off)
         {
             var kb = Keyboard.current;
@@ -383,7 +413,7 @@ internal static class RivetAssist
                 if (!loggedBoxDelete)
                 {
                     loggedBoxDelete = true;
-                    Plugin.ModLog.LogInfo("Rivet assist: entered B box-select delete mode");
+                    Plugin.ModLog.LogInfo("Rivet assist: entered B box-select mode");
                 }
             }
         }
@@ -398,6 +428,8 @@ internal static class RivetAssist
                 CancelBoxDelete();
                 return;
             }
+            if (kb?.zKey.wasPressedThisFrame == true)
+                boxFrontOnly = !boxFrontOnly;
 
             if (mouse != null && Camera.main is { } cam)
             {
@@ -413,6 +445,24 @@ internal static class RivetAssist
                 {
                     boxCurrent = mp;
                     UpdateBoxMatches(rivetEditor, editor, cam, bs, boxCurrent);
+
+                    // Press 1..8 while dragging B Box-Select to Restyle boxed rivets to Profile 1..8!
+                    if (kb != null && boxDeleteDescending.Count > 0)
+                    {
+                        for (int d = 1; d <= 8; d++)
+                        {
+                            var digitKey = (Key)((int)Key.Digit0 + d);
+                            var numKey = (Key)((int)Key.Numpad0 + d);
+                            if (kb[digitKey].wasPressedThisFrame || kb[numKey].wasPressedThisFrame)
+                            {
+                                var toRestyle = boxDeleteDescending.ToList();
+                                CancelBoxDelete();
+                                CommitBoxRestyle(rivetEditor, structure, toRestyle, (byte)(d - 1));
+                                return;
+                            }
+                        }
+                    }
+
                     if (!mouse.leftButton.isPressed)
                     {
                         var toDelete = boxDeleteDescending.ToList();
@@ -422,6 +472,34 @@ internal static class RivetAssist
                 }
             }
             return;
+        }
+
+        // --- 1B. Ctrl + Scroll in native Rivet Add mode steps active profile spacing (±5 mm, Ctrl+Shift ±1 mm) ---
+        if (rivetEditor.Mode == PlateStructureRivetEditor.EditMode.Add
+            && Keyboard.current is { } sKb && sKb.ctrlKey.isPressed
+            && Mouse.current is { } sMouse && !EditorModal.BlocksInput && !Ui.PointerOverGameUi())
+        {
+            float sy = sMouse.scroll.ReadValue().y;
+            if (MathF.Abs(sy) > 0.01f && rivetEditor.RivetLayer is { Map: { } sMap } sLayer)
+            {
+                InputShield.Claim();
+                int profIdx = Math.Clamp((int)MathF.Round(rivetEditor.activeProfile?.Value ?? 0f), 0, 7);
+                if (sMap.profiles == null || sMap.profiles.Length <= profIdx)
+                    sMap.SetProfileCount(Math.Min(8, profIdx + 1));
+                var arr = sMap.profiles;
+                if (arr != null && profIdx < arr.Length)
+                {
+                    float stepM = sKb.shiftKey.isPressed ? 0.001f : 0.005f;
+                    var p = arr[profIdx];
+                    p.spacing = Math.Clamp(p.spacing + (sy > 0f ? stepM : -stepM), 0.005f, 0.500f);
+                    arr[profIdx] = p;
+                    sMap.Modified = true;
+                    sLayer.MarkModified();
+                    structure.RequestMeshRefresh();
+                    rivetEditor.RequiresRedraw = true;
+                    DesignEditor.Instance?.Say($"Rivet Profile #{profIdx + 1} spacing: {p.spacing * 1000f:0} mm", 2);
+                }
+            }
         }
 
         // --- 2. 100% Read-Only Hover Preview on Add ---
@@ -448,13 +526,13 @@ internal static class RivetAssist
         Vector3 hit = localOrigin + localDir * faceHit.distance;
         int faceIdx = faceHit.index;
 
-        N3 faceNormal = ReadFaceNormal(mesh, faceIdx, out _);
+        N3 faceNormal = ReadFaceNormal(mesh, faceIdx, out var hoverCorners);
         var existing = ReadFaceRivets(map, faceIdx, excludeA: -1, excludeB: -1);
         N3 pos = ToNum(hit);
         string snapTag = "";
 
         if (Plugin.RivetSnap?.Value != false && Keyboard.current?.altKey.isPressed != true && faceNormal != N3.Zero)
-            (pos, snapTag) = RivetAssistMath.SnapStartPoint(pos, faceNormal, existing);
+            (pos, snapTag) = RivetAssistMath.SnapStartPoint(pos, faceNormal, existing, faceCorners: hoverCorners);
 
         bool hasMirror = false;
         N3 mirrorPos = default;
@@ -508,7 +586,9 @@ internal static class RivetAssist
         Matrix4x4 l2w = rivetEditor.RivetToWorldSpace;
         float near = cam.nearClipPlane * 1.001f;
         var projected = new List<RivetAssistMath.ScreenRivet>(nodes.Count);
+        var localNormals = new List<N3>(nodes.Count);
         var screenByIndex = new Dictionary<int, Vector2>(nodes.Count);
+        var mesh = rivetEditor.Mesh;
 
         for (int i = 0; i < nodes.Count; i++)
         {
@@ -519,11 +599,16 @@ internal static class RivetAssist
             Vector3 local = map.GetNodePosition(i);
             Vector3 screen = cam.WorldToScreenPoint(l2w.MultiplyPoint3x4(local));
             projected.Add(new RivetAssistMath.ScreenRivet(i, ToNum(screen), ToNum(local), isDel, isAuto));
+            N3 fn = (mesh != null && n.face != null) ? ReadFaceNormal(mesh, n.face.index, out _) : N3.Zero;
+            localNormals.Add(fn);
             if (screen.z > near && float.IsFinite(screen.x) && float.IsFinite(screen.y))
                 screenByIndex[i] = new Vector2(screen.x, screen.y);
         }
 
-        var inside = RivetAssistMath.CollectIndicesInBox(projected, start.x, start.y, current.x, current.y, near);
+        N3 localCamPos = ToNum(rivetEditor.WorldToRivetSpace.MultiplyPoint3x4(cam.transform.position));
+        var inside = RivetAssistMath.CollectIndicesInBox(
+            projected, start.x, start.y, current.x, current.y, near,
+            frontOnly: boxFrontOnly, localNormals: localNormals, localCameraPos: localCamPos);
         bool mirror = editor.meshEditor.Symmetry && Plugin.MirrorRivets?.Value != false;
         var (allDesc, mirrorOnly) = RivetAssistMath.ExpandWithMirrorPartners(inside, projected, mirror);
 
@@ -575,10 +660,57 @@ internal static class RivetAssist
         if (ok) design.Say($"Deleted {deleted} rivet{(deleted == 1 ? "" : "s")}. Ctrl+Z undoes.", 4);
     }
 
+    static void CommitBoxRestyle(PlateStructureRivetEditor rivetEditor, PlateStructure structure, List<int> indices, byte profile)
+    {
+        var layer = rivetEditor.RivetLayer;
+        var design = DesignEditor.Instance;
+        if (layer?.Map == null || design == null || indices.Count == 0) return;
+
+        var before = new RivetMap(layer.Map);
+        var after = new RivetMap(layer.Map);
+        if (after.profiles == null || after.profiles.Length <= profile)
+            after.SetProfileCount(Math.Min(8, profile + 1));
+
+        int restyled = 0;
+        for (int i = 0; i < indices.Count; i++)
+        {
+            int idx = indices[i];
+            if (idx < 0 || after.nodes == null || idx >= after.nodes.Count) continue;
+            var node = after.nodes[idx];
+            if (node == null || (node.flags & RivetFlags.Delete) != 0) continue;
+            node.profile = profile;
+            restyled++;
+        }
+        if (restyled == 0) return;
+        after.Modified = true;
+
+        bool ok = design.Undoable(
+            $"Restyle {restyled} rivets -> Profile #{profile + 1}",
+            apply: () =>
+            {
+                layer.Map = new RivetMap(after);
+                layer.MarkModified();
+                structure.RequestMeshRefresh();
+                rivetEditor.RequiresRedraw = true;
+            },
+            undo: () =>
+            {
+                layer.Map = new RivetMap(before);
+                layer.MarkModified();
+                structure.RequestMeshRefresh();
+                rivetEditor.RequiresRedraw = true;
+            });
+
+        if (ok) design.Say($"Restyled {restyled} rivet{(restyled == 1 ? "" : "s")} to Profile #{profile + 1}. Ctrl+Z undoes.", 4);
+    }
+
     internal static void Draw()
     {
         if (Event.current?.type != EventType.Repaint) return;
         if (DrawingSheet.Capturing || PhotoShot.Capturing) return;
+
+        if (showStudioPill && !RivetStudioSession.Active)
+            DrawStudioLauncherPill();
 
         if (BoxDeleteActive)
         {
@@ -686,12 +818,40 @@ internal static class RivetAssist
             DrawScreenDiamonds(boxMirrorScreen, new Color(1f, 0.65f, 0.2f, 0.9f), 5f);
 
             int total = boxDeleteDescending.Count;
-            DrawCursorBadge(anchor, total > 0 ? $"Delete {total} rivet{(total == 1 ? "" : "s")}" : "0 rivets in box");
+            string modeTag = boxFrontOnly ? "Front Only" : "Through All";
+            DrawCursorBadge(anchor, total > 0
+                ? $"Delete {total} rivet{(total == 1 ? "" : "s")} ({modeTag}) · Z: toggle · 1–8: Restyle"
+                : $"0 rivets in box ({modeTag}) · Z: toggle");
         }
         else
         {
-            DrawCursorBadge(anchor, "Drag box to delete rivets (Esc / Right-click to cancel)");
+            string modeTag = boxFrontOnly ? "Front Only" : "Through All";
+            DrawCursorBadge(anchor, $"Drag box to delete/restyle rivets ({modeTag}) · Z: toggle · Esc: cancel");
         }
+    }
+
+    static void DrawStudioLauncherPill()
+    {
+        pillBtnStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 11, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = SprocketGlTheme.Amber } };
+        Vector2 mp = Mouse.current is { } m
+            ? new Vector2(m.position.ReadValue().x, Screen.height - m.position.ReadValue().y)
+            : new Vector2(-1000f, -1000f);
+        bool hov = studioPillRect.Contains(mp);
+        if (SprocketGlTheme.EnsureMaterial())
+        {
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Screen.width, Screen.height, 0);
+                if (SprocketGlTheme.BeginGlPass())
+                {
+                    SprocketGlTheme.DrawQuad(studioPillRect, hov ? SprocketGlTheme.Hover : SprocketGlTheme.Back);
+                    SprocketGlTheme.DrawRectOutline(studioPillRect, SprocketGlTheme.Amber);
+                }
+            }
+            finally { GL.PopMatrix(); }
+        }
+        SprocketGlTheme.WithCleanGuiColor(() => GUI.Label(studioPillRect, "Rivet Studio 2.0", pillBtnStyle));
     }
 
     static void DrawCursorBadge(Vector2 anchor, string text)

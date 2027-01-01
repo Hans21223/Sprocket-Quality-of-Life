@@ -386,6 +386,31 @@ internal static class TransformOrientation
     /// Public mirror of TransformOrientationMath.ComputeBasis for callers referencing TransformOrientation directly.
     public static NumMat ComputeBasis(Num primary, Num upHint) => TransformOrientationMath.ComputeBasis(primary, upHint);
 
+    /// Resolves the active Gizmo Space world-space orthonormal axes `(X, Y, Z)` at `pivotWorld`
+    /// for custom 3D viewport gizmos such as Pipe Studio 2.0.
+    internal static bool TryGetWorldAxes(Vector3? pivotWorld, out Vector3 axisX, out Vector3 axisY, out Vector3 axisZ)
+    {
+        var space = EffectiveSpace();
+        if (space == GizmoSpace.Global)
+        {
+            axisX = Vector3.right;
+            axisY = Vector3.up;
+            axisZ = Vector3.forward;
+            return true;
+        }
+        if (TryComputeOrientation(space, pivotWorld, out Quaternion rot))
+        {
+            axisX = rot * Vector3.right;
+            axisY = rot * Vector3.up;
+            axisZ = rot * Vector3.forward;
+            return true;
+        }
+        axisX = Vector3.right;
+        axisY = Vector3.up;
+        axisZ = Vector3.forward;
+        return false;
+    }
+
     static GizmoSpace EffectiveSpace()
     {
         if (!doubleTapFlipped) return currentSpace;

@@ -116,6 +116,17 @@ internal static class ViewportToolbar
             return 1;
         }
     }
+
+    /// Reads or writes Sprocket's base-game Mirror (Symmetry) toggle from the cached native transform bar.
+    internal static bool? NativeSymmetry
+    {
+        get => nativeTransformBar?.modes != null ? nativeTransformBar.modes.Symmetry : null;
+        set
+        {
+            if (value.HasValue && nativeTransformBar?.modes != null)
+                nativeTransformBar.modes.Symmetry = value.Value;
+        }
+    }
     static Canvas? barCanvas;
     static RectTransform? barParent;
     static GameObject? leftRoot;

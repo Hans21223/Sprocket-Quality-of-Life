@@ -58,7 +58,7 @@ internal static class PipeGizmoSession
         "Round", "Hollow Exhaust", "Box Duct", "D-Profile Trim",
         "Corrugated Hose", "Twisted Cable", "Finned Pipe", "Channel Bar",
     };
-    static readonly string[] PathNames = { "Mandrel Bent", "Smooth Spline", "Catenary Sag" };
+    static readonly string[] PathNames = { "Mandrel Bent", "Smooth Spline", "Catenary Sag", "Sharp Miter" };
     static readonly string[] EndNames =
     {
         "Flat Cap", "Hollow Bore", "Rounded Dome", "Slash Cut 45°",
@@ -89,8 +89,11 @@ internal static class PipeGizmoSession
     static int selectedNode = -1;
     static int activeBranch;
     static bool clickRouteMode;
+    static bool autoLoopFinish;
+    static int autoLoopSnapTargetNode = -1;
     static string infoNote = "";
     static string errorNote = "";
+    static readonly List<InputAction> suppressedDeleteActions = new();
 
     // In-session Ctrl+Z / Ctrl+Y undo stacks
     static readonly List<NodeUndoState> undoStack = new();
@@ -167,6 +170,18 @@ internal static class PipeGizmoSession
     internal static bool BlocksHotkeys => Active && (typingField != FieldId.None || draggingHandle || draggingGizmoAxis >= 0);
 
     // ---------- Public Entry Points ----------
+
+    static bool ReadNativeMirror()
+    {
+        if (editorRef?.meshEditor != null) return editorRef.meshEditor.Symmetry;
+        return ViewportToolbar.NativeSymmetry ?? settings.MirrorX;
+    }
+
+    static void SetNativeMirror(bool enabled)
+    {
+        if (editorRef?.meshEditor != null) editorRef.meshEditor.Symmetry = enabled;
+        ViewportToolbar.NativeSymmetry = enabled;
+    }
 
     internal static void Start(PlateStructureEditor? e = null)
     {
@@ -266,6 +281,9 @@ internal static class PipeGizmoSession
             outputMode = OutputMode.NewAddon;
         }
 
+        // Sync initial Mirror X from Sprocket's base-game Mirror (Symmetry) button
+        settings = settings with { MirrorX = ReadNativeMirror() };
+
         RecomputePreview();
     }
 
@@ -291,6 +309,8 @@ internal static class PipeGizmoSession
         draggingGizmoAxis = -1;
         gizmoHudText = "";
         gizmoRotateDownstream.Clear();
+        autoLoopSnapTargetNode = -1;
+        RestoreNativeDeleteKeys();
         draggingHeader = false;
         scrubbingField = FieldId.None;
         typingField = FieldId.None;
@@ -601,6 +621,12 @@ internal static class PipeGizmoSession
                 int a = br.NodeIndices[si];
                 int b = br.NodeIndices[(si + 1) % cnt];
                 if (a < 0 || a >= nodes.Count || b < 0 || b >= nodes.Count) continue;
+                var lpA = new Vector3(nodes[a].Position.X, nodes[a].Position.Y, nodes[a].Position.Z);
+                var lpB = new Vector3(nodes[b].Position.X, nodes[b].Position.Y, nodes[b].Position.Z);
+                if (TryWorldToGui(cam, meshToWorld.MultiplyPoint3x4(lpA), out var gA)
+                    && TryWorldToGui(cam, meshToWorld.MultiplyPoint3x4(lpB), out var gB)
+                    && Vector2.Distance(gA, gB) < 28f)
+                    continue; // avoid cluttering tiny zoomed-out spans
                 Num mid = (nodes[a].Position + nodes[b].Position) * 0.5f;
                 var lp = new Vector3(mid.X, mid.Y, mid.Z);
                 if (TryWorldToGui(cam, meshToWorld.MultiplyPoint3x4(lp), out var g))
@@ -609,28 +635,34 @@ internal static class PipeGizmoSession
 
             if (!br.Closed)
             {
-                // Start tip ⊕
-                int i0 = br.NodeIndices[0], i1 = br.NodeIndices[1];
-                if (i0 >= 0 && i0 < nodes.Count && i1 >= 0 && i1 < nodes.Count)
+                void AddTipHandle(int tipNodeIdx, int prevNodeIdx, int handleIdx, bool isEndTip, Num fallbackDir)
                 {
-                    Num dir = nodes[i0].Position - nodes[i1].Position;
-                    dir = dir.LengthSquared() > 1e-8f ? Num.Normalize(dir) : -Num.UnitZ;
-                    Num tip = nodes[i0].Position + dir * 0.08f;
-                    var lp = new Vector3(tip.X, tip.Y, tip.Z);
-                    if (TryWorldToGui(cam, meshToWorld.MultiplyPoint3x4(lp), out var g))
-                        handles.Add(new HandleRef(HandleKind.TipExtend, bi, 0, false, g, lp));
+                    if (tipNodeIdx < 0 || tipNodeIdx >= nodes.Count || prevNodeIdx < 0 || prevNodeIdx >= nodes.Count) return;
+                    Num dir = nodes[tipNodeIdx].Position - nodes[prevNodeIdx].Position;
+                    dir = dir.LengthSquared() > 1e-8f ? Num.Normalize(dir) : fallbackDir;
+                    Num spawnTip = nodes[tipNodeIdx].Position + dir * 0.08f;
+                    var spawnLp = new Vector3(spawnTip.X, spawnTip.Y, spawnTip.Z);
+
+                    var nodeLp = new Vector3(nodes[tipNodeIdx].Position.X, nodes[tipNodeIdx].Position.Y, nodes[tipNodeIdx].Position.Z);
+                    Vector3 nodeW = meshToWorld.MultiplyPoint3x4(nodeLp);
+                    if (!TryWorldToGui(cam, nodeW, out var nodeGui)) return;
+                    if (!TryWorldToGui(cam, meshToWorld.MultiplyPoint3x4(spawnLp), out var tipGui)) return;
+
+                    // Keep [+] clearly outside the 68px (+14px label) X/Y/Z gizmo on selectedNode, and >= 26px from unselected nodes
+                    float minPx = tipNodeIdx == selectedNode ? 108f : 26f;
+                    Vector2 delta = tipGui - nodeGui;
+                    float curPx = delta.magnitude;
+                    if (curPx < minPx)
+                    {
+                        Vector2 dir2D = curPx > 1.5f ? delta / curPx : new Vector2(0.75f, -0.66f);
+                        tipGui = nodeGui + dir2D * minPx;
+                    }
+                    handles.Add(new HandleRef(HandleKind.TipExtend, bi, handleIdx, isEndTip, tipGui, spawnLp));
                 }
-                // End tip ⊕
-                int j0 = br.NodeIndices[^1], j1 = br.NodeIndices[^2];
-                if (j0 >= 0 && j0 < nodes.Count && j1 >= 0 && j1 < nodes.Count)
-                {
-                    Num dir = nodes[j0].Position - nodes[j1].Position;
-                    dir = dir.LengthSquared() > 1e-8f ? Num.Normalize(dir) : Num.UnitZ;
-                    Num tip = nodes[j0].Position + dir * 0.08f;
-                    var lp = new Vector3(tip.X, tip.Y, tip.Z);
-                    if (TryWorldToGui(cam, meshToWorld.MultiplyPoint3x4(lp), out var g))
-                        handles.Add(new HandleRef(HandleKind.TipExtend, bi, cnt - 1, true, g, lp));
-                }
+
+                // Start tip ⊕ & End tip ⊕
+                AddTipHandle(br.NodeIndices[0], br.NodeIndices[1], 0, isEndTip: false, -Num.UnitZ);
+                AddTipHandle(br.NodeIndices[^1], br.NodeIndices[^2], cnt - 1, isEndTip: true, Num.UnitZ);
             }
         }
     }
@@ -671,10 +703,63 @@ internal static class PipeGizmoSession
         return true;
     }
 
+    static void SelectNodeAndBranch(int nodeIdx)
+    {
+        selectedNode = nodeIdx;
+        for (int bi = 0; bi < branches.Count; bi++)
+        {
+            if (branches[bi].NodeIndices.Contains(nodeIdx))
+            {
+                activeBranch = bi;
+                return;
+            }
+        }
+    }
+
+    static void SuppressNativeDeleteKeys()
+    {
+        if (suppressedDeleteActions.Count > 0) return;
+        try
+        {
+            var on = InputSystem.ListEnabledActions();
+            for (int i = 0; i < on.Count; i++)
+            {
+                var act = on[i];
+                if (act == null || act.actionMap?.name is "UI") continue;
+                var bindings = act.bindings;
+                bool hasDelete = false;
+                for (int b = 0; b < bindings.Count; b++)
+                {
+                    var path = bindings[b].effectivePath;
+                    if (path != null && (path.Contains("delete", StringComparison.OrdinalIgnoreCase)
+                                      || path.Contains("backspace", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        hasDelete = true;
+                        break;
+                    }
+                }
+                if (hasDelete)
+                {
+                    act.Disable();
+                    suppressedDeleteActions.Add(act);
+                }
+            }
+        }
+        catch (Exception) { }
+    }
+
+    static void RestoreNativeDeleteKeys()
+    {
+        if (suppressedDeleteActions.Count == 0) return;
+        for (int i = 0; i < suppressedDeleteActions.Count; i++)
+            try { suppressedDeleteActions[i]?.Enable(); } catch (Exception) { }
+        suppressedDeleteActions.Clear();
+    }
+
     static void BeginNodeDrag(Camera cam, int nodeIdx, Vector2 mouseBottomLeft)
     {
         if (nodeIdx < 0 || nodeIdx >= nodes.Count) return;
-        selectedNode = nodeIdx;
+        SelectNodeAndBranch(nodeIdx);
         draggingHandle = true;
         dragNodeIndex = nodeIdx;
         dragLock = DragAxisLock.Free;
@@ -700,7 +785,9 @@ internal static class PipeGizmoSession
         }
 
         ResolveFrame(designer, editorRef, parentPartVuid);
+        SuppressNativeDeleteKeys();
         BuildPopupLayout();
+        autoLoopSnapTargetNode = -1;
 
         var kb = Keyboard.current;
         var mouse = Mouse.current;
@@ -725,15 +812,30 @@ internal static class PipeGizmoSession
             return;
         }
 
-        // Sync active [Scale] [Move] [Rotate] mode directly from Sprocket's bottom-left transform bar
+        // Sync active [Scale] [Move] [Rotate] mode and base-game Mirror (Symmetry) toggle
         if (draggingGizmoAxis < 0)
             activeGizmoMode = (GizmoMode)Math.Clamp(ViewportToolbar.ActiveNativeTransformModeIndex, 0, 2);
 
-        // In-session Ctrl+Z / Ctrl+Y node undo/redo
-        if (kb != null && kb.ctrlKey.isPressed && !draggingHandle && draggingGizmoAxis < 0)
+        bool nativeMirror = ReadNativeMirror();
+        if (nativeMirror != settings.MirrorX)
         {
-            if (kb.zKey.wasPressedThisFrame) { PerformUndo(); return; }
-            if (kb.yKey.wasPressedThisFrame) { PerformRedo(); return; }
+            settings = settings with { MirrorX = nativeMirror };
+            RecomputePreview();
+        }
+
+        // In-session Ctrl+Z / Ctrl+Y node undo/redo & Delete selected pipe node / branch
+        if (kb != null && !draggingHandle && draggingGizmoAxis < 0)
+        {
+            if (kb.ctrlKey.isPressed)
+            {
+                if (kb.zKey.wasPressedThisFrame) { PerformUndo(); return; }
+                if (kb.yKey.wasPressedThisFrame) { PerformRedo(); return; }
+            }
+            if (kb.deleteKey.wasPressedThisFrame || kb.backspaceKey.wasPressedThisFrame)
+            {
+                RemoveSelectedPipeOrNode(wholeBranch: kb.shiftKey.isPressed);
+                return;
+            }
         }
 
         // Popup pointer / drag / scrub / click / scroll handling
@@ -788,9 +890,12 @@ internal static class PipeGizmoSession
 
             if (!mouse.leftButton.isPressed)
             {
+                int finishedNode = dragNodeIndex;
                 draggingHandle = false;
                 dragNodeIndex = -1;
                 dragLock = DragAxisLock.Free;
+                if (autoLoopFinish && finishedNode >= 0)
+                    TryAutoCloseDraggedEndpoint(cam, finishedNode);
                 return;
             }
 
@@ -829,6 +934,9 @@ internal static class PipeGizmoSession
                         RecomputePreview();
                     }
                 }
+
+                if (autoLoopFinish)
+                    autoLoopSnapTargetNode = FindAutoCloseTargetForEndpoint(cam, dragNodeIndex);
             }
             return;
         }
@@ -837,6 +945,29 @@ internal static class PipeGizmoSession
         {
             hoveredHandle = default;
             hoveredGizmoAxis = -1;
+            return;
+        }
+
+        // Auto-Loop Finish: while Click-Route or Shift-routing on an open branch with >= 3 nodes,
+        // hovering near the branch's start node highlights it and clicking snaps the loop shut!
+        bool routingIntent = clickRouteMode || (kb?.shiftKey.isPressed == true && !kb.ctrlKey.isPressed && !kb.altKey.isPressed);
+        if (autoLoopFinish && routingIntent && TryFindAutoLoopStartNode(mpGui, out int loopBranchIdx, out int loopStartNode))
+        {
+            autoLoopSnapTargetNode = loopStartNode;
+            hoveredHandle = default;
+            hoveredGizmoAxis = -1;
+            PointerOver = true;
+            InputShield.Claim();
+            if (mouse.leftButton.wasPressedThisFrame)
+            {
+                PushUndo();
+                branches[loopBranchIdx] = branches[loopBranchIdx] with { Closed = true };
+                activeBranch = loopBranchIdx;
+                selectedNode = loopStartNode;
+                clickRouteMode = false;
+                infoNote = "Loop closed automatically (Ctrl+Z to undo)";
+                RecomputePreview();
+            }
             return;
         }
 
@@ -983,6 +1114,122 @@ internal static class PipeGizmoSession
         return Math.Clamp(worldHeightAtDist * (targetPixels / MathF.Max(1f, Screen.height)), 0.03f, 5f);
     }
 
+    static Vector3 ComputeSelectedNodeTangentWorld()
+    {
+        if (selectedNode < 0 || selectedNode >= nodes.Count) return Vector3.zero;
+        for (int bi = 0; bi < branches.Count; bi++)
+        {
+            var br = branches[bi];
+            int pos = br.NodeIndices.IndexOf(selectedNode);
+            if (pos < 0 || br.NodeIndices.Count < 2) continue;
+            Num d;
+            int cnt = br.NodeIndices.Count;
+            if (br.Closed)
+                d = nodes[br.NodeIndices[(pos + 1) % cnt]].Position - nodes[br.NodeIndices[(pos - 1 + cnt) % cnt]].Position;
+            else if (pos == 0)
+                d = nodes[br.NodeIndices[1]].Position - nodes[br.NodeIndices[0]].Position;
+            else if (pos == cnt - 1)
+                d = nodes[br.NodeIndices[cnt - 1]].Position - nodes[br.NodeIndices[cnt - 2]].Position;
+            else
+                d = nodes[br.NodeIndices[pos + 1]].Position - nodes[br.NodeIndices[pos - 1]].Position;
+            if (d.LengthSquared() > 1e-8f)
+            {
+                Vector3 tw = meshToWorld.MultiplyVector(new Vector3(d.X, d.Y, d.Z));
+                if (tw.sqrMagnitude > 1e-8f) return tw.normalized;
+            }
+        }
+        return Vector3.zero;
+    }
+
+    static void ResolvePipeGizmoAxesWorld()
+    {
+        var space = TransformOrientation.CurrentSpace;
+
+        if (space == GizmoSpace.Global)
+        {
+            gizmoAxesW[0] = Vector3.right;
+            gizmoAxesW[1] = Vector3.up;
+            gizmoAxesW[2] = Vector3.forward;
+            return;
+        }
+
+        if (space == GizmoSpace.NormalOrEdge)
+        {
+            // Align Z along the pipe centerline tangent and Y along the node's surface normal (out of armour)
+            Vector3 tangW = ComputeSelectedNodeTangentWorld();
+            Vector3 surfW = Vector3.up;
+            if (selectedNode >= 0 && selectedNode < nodes.Count && nodes[selectedNode].SurfaceNormal is { } sn && sn.LengthSquared() > 1e-8f)
+            {
+                Vector3 sw = meshToWorld.MultiplyVector(new Vector3(sn.X, sn.Y, sn.Z));
+                if (sw.sqrMagnitude > 1e-8f) surfW = sw.normalized;
+            }
+
+            if (tangW.sqrMagnitude > 1e-6f)
+            {
+                Vector3 upW = surfW - tangW * Vector3.Dot(surfW, tangW);
+                if (upW.sqrMagnitude < 1e-6f)
+                {
+                    Vector3 refUp = MathF.Abs(Vector3.Dot(tangW, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right;
+                    upW = refUp - tangW * Vector3.Dot(refUp, tangW);
+                }
+                upW.Normalize();
+                Vector3 rightW = Vector3.Cross(upW, tangW).normalized;
+                gizmoAxesW[0] = rightW;
+                gizmoAxesW[1] = upW;
+                gizmoAxesW[2] = tangW;
+                return;
+            }
+        }
+
+        if (space == GizmoSpace.PlateAngle)
+        {
+            // Prefer TransformOrientation's active/cycled touching plate if available; otherwise use the node's armour surface normal
+            if (TransformOrientation.CandidatePlateCount > 0 && TransformOrientation.TryGetWorldAxes(gizmoOriginW, out var px, out var py, out var pz))
+            {
+                gizmoAxesW[0] = px;
+                gizmoAxesW[1] = py;
+                gizmoAxesW[2] = pz;
+                return;
+            }
+            if (selectedNode >= 0 && selectedNode < nodes.Count && nodes[selectedNode].SurfaceNormal is { } sn && sn.LengthSquared() > 1e-8f)
+            {
+                Vector3 sw = meshToWorld.MultiplyVector(new Vector3(sn.X, sn.Y, sn.Z));
+                if (sw.sqrMagnitude > 1e-8f)
+                {
+                    sw.Normalize();
+                    var m = TransformOrientationMath.ComputePlateBasis(new Num(sw.x, sw.y, sw.z), Num.UnitY);
+                    gizmoAxesW[0] = new Vector3(m.M11, m.M12, m.M13).normalized;
+                    gizmoAxesW[1] = new Vector3(m.M21, m.M22, m.M23).normalized;
+                    gizmoAxesW[2] = new Vector3(m.M31, m.M32, m.M33).normalized;
+                    return;
+                }
+            }
+            if (TransformOrientation.TryGetWorldAxes(gizmoOriginW, out var fx, out var fy, out var fz))
+            {
+                gizmoAxesW[0] = fx;
+                gizmoAxesW[1] = fy;
+                gizmoAxesW[2] = fz;
+                return;
+            }
+        }
+
+        if (space == GizmoSpace.Reference && TransformOrientation.TryGetWorldAxes(gizmoOriginW, out var rx, out var ry, out var rz))
+        {
+            gizmoAxesW[0] = rx;
+            gizmoAxesW[1] = ry;
+            gizmoAxesW[2] = rz;
+            return;
+        }
+
+        // LocalPart (or fallback): parent part's local axes
+        gizmoAxesW[0] = meshToWorld.MultiplyVector(Vector3.right).normalized;
+        gizmoAxesW[1] = meshToWorld.MultiplyVector(Vector3.up).normalized;
+        gizmoAxesW[2] = meshToWorld.MultiplyVector(Vector3.forward).normalized;
+        if (gizmoAxesW[0].sqrMagnitude < 1e-6f) gizmoAxesW[0] = Vector3.right;
+        if (gizmoAxesW[1].sqrMagnitude < 1e-6f) gizmoAxesW[1] = Vector3.up;
+        if (gizmoAxesW[2].sqrMagnitude < 1e-6f) gizmoAxesW[2] = Vector3.forward;
+    }
+
     static void RebuildTransformGizmo(Camera? cam)
     {
         gizmoVisible = false;
@@ -996,14 +1243,7 @@ internal static class PipeGizmoSession
         if (!TryWorldToGui(cam, gizmoOriginW, out gizmoOriginGui)) return;
 
         gizmoLenW = WorldUnitsForPixels(cam, gizmoOriginW, 68f);
-
-        bool useGlobal = TransformOrientation.CurrentSpace == GizmoSpace.Global;
-        gizmoAxesW[0] = useGlobal ? Vector3.right : meshToWorld.MultiplyVector(Vector3.right).normalized;
-        gizmoAxesW[1] = useGlobal ? Vector3.up : meshToWorld.MultiplyVector(Vector3.up).normalized;
-        gizmoAxesW[2] = useGlobal ? Vector3.forward : meshToWorld.MultiplyVector(Vector3.forward).normalized;
-        if (gizmoAxesW[0].sqrMagnitude < 1e-6f) gizmoAxesW[0] = Vector3.right;
-        if (gizmoAxesW[1].sqrMagnitude < 1e-6f) gizmoAxesW[1] = Vector3.up;
-        if (gizmoAxesW[2].sqrMagnitude < 1e-6f) gizmoAxesW[2] = Vector3.forward;
+        ResolvePipeGizmoAxesWorld();
 
         gizmoVisible = true;
         if (activeGizmoMode == GizmoMode.Rotate)
@@ -1165,7 +1405,10 @@ internal static class PipeGizmoSession
         }
         if (!mouse.leftButton.isPressed)
         {
+            int movedNode = draggingGizmoKind == GizmoMode.Move ? dragNodeIndex : -1;
             CancelGizmoDrag(undo: false);
+            if (autoLoopFinish && movedNode >= 0)
+                TryAutoCloseDraggedEndpoint(cam, movedNode);
             return;
         }
         if (dragNodeIndex < 0 || dragNodeIndex >= nodes.Count || draggingGizmoAxis < 0 || draggingGizmoAxis > 2)
@@ -1188,6 +1431,8 @@ internal static class PipeGizmoSession
             Vector3 np = dragStartLocal + deltaL;
             nodes[dragNodeIndex] = nodes[dragNodeIndex] with { Position = new Num(np.x, np.y, np.z) };
             gizmoHudText = $"MOVE {AxisNames[draggingGizmoAxis]} {deltaW * 1000f:+0;-0;0} mm";
+            if (autoLoopFinish)
+                autoLoopSnapTargetNode = FindAutoCloseTargetForEndpoint(cam, dragNodeIndex);
             RecomputePreview();
         }
         else if (draggingGizmoKind == GizmoMode.Scale)
@@ -1258,6 +1503,151 @@ internal static class PipeGizmoSession
         }
     }
 
+    static bool TryFindAutoLoopStartNode(Vector2 mpGui, out int branchIdx, out int startNodeIdx)
+    {
+        branchIdx = -1;
+        startNodeIdx = -1;
+        if (branches.Count == 0) return false;
+        int bi = Math.Clamp(activeBranch, 0, branches.Count - 1);
+        var br = branches[bi];
+        if (br.Closed || br.NodeIndices.Count < 3) return false;
+        int first = br.NodeIndices[0];
+        for (int i = 0; i < handles.Count; i++)
+        {
+            var h = handles[i];
+            if (h.Kind == HandleKind.Node && h.Index == first && Vector2.Distance(mpGui, h.ScreenGui) <= 22f)
+            {
+                branchIdx = bi;
+                startNodeIdx = first;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static int FindAutoCloseTargetForEndpoint(Camera cam, int nodeIdx)
+    {
+        if (nodeIdx < 0 || nodeIdx >= nodes.Count) return -1;
+        float snapDist3D = MathF.Max(settings.DiameterMeters * 1.5f, 0.06f);
+        var pA = nodes[nodeIdx].Position;
+        Vector3 wA = meshToWorld.MultiplyPoint3x4(new Vector3(pA.X, pA.Y, pA.Z));
+        bool hasGuiA = TryWorldToGui(cam, wA, out Vector2 guiA);
+
+        for (int bi = 0; bi < branches.Count; bi++)
+        {
+            var br = branches[bi];
+            if (br.Closed || br.NodeIndices.Count < 3) continue;
+            int other = -1;
+            if (br.NodeIndices[0] == nodeIdx) other = br.NodeIndices[^1];
+            else if (br.NodeIndices[^1] == nodeIdx) other = br.NodeIndices[0];
+            if (other < 0 || other >= nodes.Count || other == nodeIdx) continue;
+
+            float d3 = Num.Distance(pA, nodes[other].Position);
+            if (d3 <= snapDist3D) return other;
+
+            if (hasGuiA)
+            {
+                var pB = nodes[other].Position;
+                Vector3 wB = meshToWorld.MultiplyPoint3x4(new Vector3(pB.X, pB.Y, pB.Z));
+                if (TryWorldToGui(cam, wB, out Vector2 guiB) && Vector2.Distance(guiA, guiB) <= 20f)
+                    return other;
+            }
+        }
+        return -1;
+    }
+
+    static void TryAutoCloseDraggedEndpoint(Camera cam, int nodeIdx)
+    {
+        int other = FindAutoCloseTargetForEndpoint(cam, nodeIdx);
+        if (other < 0) return;
+
+        for (int bi = 0; bi < branches.Count; bi++)
+        {
+            var br = branches[bi];
+            if (br.Closed || br.NodeIndices.Count < 3) continue;
+            bool isStart = br.NodeIndices[0] == nodeIdx && br.NodeIndices[^1] == other;
+            bool isEnd = br.NodeIndices[^1] == nodeIdx && br.NodeIndices[0] == other;
+            if (!isStart && !isEnd) continue;
+
+            // Remove the redundant overlapping endpoint if >= 4 nodes so the closed loop has no zero-length kink
+            if (br.NodeIndices.Count >= 4)
+            {
+                if (isStart) br.NodeIndices.RemoveAt(0);
+                else br.NodeIndices.RemoveAt(br.NodeIndices.Count - 1);
+            }
+            branches[bi] = br with { Closed = true };
+            activeBranch = bi;
+            selectedNode = other;
+            clickRouteMode = false;
+            infoNote = "Loop closed automatically (Ctrl+Z to undo)";
+            RecomputePreview();
+            return;
+        }
+    }
+
+    static void RemoveSelectedPipeOrNode(bool wholeBranch)
+    {
+        if (branches.Count == 0 && nodes.Count == 0) return;
+
+        int targetBranch = -1;
+        int posInBranch = -1;
+        if (selectedNode >= 0)
+        {
+            for (int bi = 0; bi < branches.Count; bi++)
+            {
+                int p = branches[bi].NodeIndices.IndexOf(selectedNode);
+                if (p >= 0) { targetBranch = bi; posInBranch = p; break; }
+            }
+        }
+        if (targetBranch < 0 && branches.Count > 0)
+            targetBranch = Math.Clamp(activeBranch, 0, branches.Count - 1);
+
+        if (targetBranch < 0)
+        {
+            if (selectedNode >= 0 && selectedNode < nodes.Count)
+            {
+                PushUndo();
+                nodes.RemoveAt(selectedNode);
+                selectedNode = nodes.Count - 1;
+                infoNote = "Removed node (Ctrl+Z to undo)";
+                RecomputePreview();
+            }
+            return;
+        }
+
+        PushUndo();
+        var br = branches[targetBranch];
+        if (wholeBranch || posInBranch < 0 || br.NodeIndices.Count <= 2)
+        {
+            branches.RemoveAt(targetBranch);
+            if (branches.Count > 0)
+            {
+                activeBranch = Math.Clamp(targetBranch, 0, branches.Count - 1);
+                var nextBr = branches[activeBranch];
+                selectedNode = nextBr.NodeIndices.Count > 0 ? nextBr.NodeIndices[^1] : -1;
+            }
+            else
+            {
+                activeBranch = 0;
+                selectedNode = -1;
+                nodes.Clear();
+                clickRouteMode = true;
+            }
+            infoNote = "Removed selected pipe (Ctrl+Z to undo)";
+            RecomputePreview();
+            return;
+        }
+
+        // Remove the selected node from the branch (works for interior AND endpoint nodes)
+        br.NodeIndices.RemoveAt(posInBranch);
+        if (br.Closed && br.NodeIndices.Count < 3)
+            branches[targetBranch] = br with { Closed = false };
+        activeBranch = targetBranch;
+        selectedNode = br.NodeIndices[Math.Clamp(posInBranch - 1, 0, br.NodeIndices.Count - 1)];
+        infoNote = "Removed node · Shift+Del removes whole pipe (Ctrl+Z to undo)";
+        RecomputePreview();
+    }
+
     static void TryRemoveInteriorNode(int nodeIdx)
     {
         for (int bi = 0; bi < branches.Count; bi++)
@@ -1303,6 +1693,12 @@ internal static class PipeGizmoSession
 
     static void CommitApply(DesignEditor designer)
     {
+        if (autoLoopFinish)
+        {
+            for (int bi = 0; bi < branches.Count; bi++)
+                if (!branches[bi].Closed && branches[bi].NodeIndices.Count >= 3)
+                    branches[bi] = branches[bi] with { Closed = true };
+        }
         RecomputePreview();
         if (previewResult == null || previewResult.Faces.Count == 0)
         {
@@ -1578,7 +1974,7 @@ internal static class PipeGizmoSession
                 RecomputePreview();
             });
         }
-        else
+        else if (settings.PathMode == PipePathMode.SmoothSpline)
         {
             AddScrub("Spline steps", settings.SpanSegments.ToString(CultureInfo.InvariantCulture), FieldId.SpanSegs, settings.SpanSegments, 2f, 16f, 1f, 1f, 2f, v =>
             {
@@ -1627,11 +2023,21 @@ internal static class PipeGizmoSession
             RecomputePreview();
         });
 
-        AddFullBtn(settings.MirrorX ? "Mirror X:  ON" : "Mirror X:  OFF", settings.MirrorX, false, () =>
-        {
-            settings = settings with { MirrorX = !settings.MirrorX };
-            RecomputePreview();
-        });
+        AddHalfBtns(
+            settings.MirrorX ? "Mirror X: ON" : "Mirror X: OFF", settings.MirrorX, () =>
+            {
+                bool next = !settings.MirrorX;
+                settings = settings with { MirrorX = next };
+                SetNativeMirror(next);
+                RecomputePreview();
+            },
+            autoLoopFinish ? "Auto-Loop: ON" : "Auto-Loop: OFF", autoLoopFinish, () =>
+            {
+                autoLoopFinish = !autoLoopFinish;
+                infoNote = autoLoopFinish
+                    ? "Auto-Loop ON: snap to start node or Apply to finish loop"
+                    : "Auto-Loop OFF";
+            });
 
         bool isClosed = branches.Count > 0 && branches[Math.Clamp(activeBranch, 0, branches.Count - 1)].Closed;
         AddThirdBtns(
@@ -1753,10 +2159,16 @@ internal static class PipeGizmoSession
             bool isSel = h.Kind == HandleKind.Node && h.Index == selectedNode;
             if (h.Kind == HandleKind.Node)
             {
-                float r = isSel || isHov ? 7f : 5.5f;
+                bool isLoopTarget = h.Index == autoLoopSnapTargetNode;
+                float r = isLoopTarget ? 10.5f : (isSel || isHov ? 7f : 5.5f);
                 var box = new Rect(h.ScreenGui.x - r, h.ScreenGui.y - r, r * 2f, r * 2f);
-                SprocketGlTheme.DrawQuad(box, isSel || isHov ? SprocketGlTheme.Amber : SprocketGlTheme.Back);
+                SprocketGlTheme.DrawQuad(box, isLoopTarget ? AxisHover : (isSel || isHov ? SprocketGlTheme.Amber : SprocketGlTheme.Back));
                 SprocketGlTheme.DrawRectOutline(box, SprocketGlTheme.Ink);
+                if (isLoopTarget)
+                {
+                    var outer = new Rect(h.ScreenGui.x - 15f, h.ScreenGui.y - 15f, 30f, 30f);
+                    SprocketGlTheme.DrawRectOutline(outer, SprocketGlTheme.Amber);
+                }
             }
             else if (h.Kind == HandleKind.Midpoint)
             {
@@ -1851,6 +2263,8 @@ internal static class PipeGizmoSession
             var h = handles[i];
             if (h.Kind == HandleKind.TipExtend)
                 GUI.Label(new Rect(h.ScreenGui.x - 8f, h.ScreenGui.y - 8f, 16f, 16f), "+", hudStyle!);
+            else if (h.Kind == HandleKind.Node && h.Index == autoLoopSnapTargetNode)
+                GUI.Label(new Rect(h.ScreenGui.x + 14f, h.ScreenGui.y - 10f, 110f, 20f), "CLOSE LOOP", titleStyle!);
             else if (h.Kind == HandleKind.Node && h.Index == selectedNode && h.Index < nodes.Count && MathF.Abs(nodes[h.Index].RadiusScale - 1f) > 0.01f)
                 GUI.Label(new Rect(h.ScreenGui.x + 10f, h.ScreenGui.y - 10f, 52f, 18f), $"{nodes[h.Index].RadiusScale:0.0}×", hudStyle!);
         }
@@ -1934,9 +2348,10 @@ internal static class PipeGizmoSession
             GizmoMode.Rotate => "Rotate",
             _ => "Move",
         };
+        string spaceTag = TransformOrientation.CurrentLabel;
         string sub = previewResult != null
-            ? $"{modeTag} · {previewResult.Summary}"
-            : $"{modeTag} · Drag X/Y/Z gizmo or ● nodes · Shift+Click armour";
+            ? $"{modeTag} ({spaceTag}) · {previewResult.Summary}"
+            : $"{modeTag} ({spaceTag}) · Drag X/Y/Z gizmo or ● nodes · Shift+Click armour";
         GUI.Label(new Rect(popupBox.x + Pad, popupBox.y + 27f, popupBox.width - Pad * 2f, 18f), sub, subStyle!);
 
         for (int i = 0; i < popButtons.Count; i++)

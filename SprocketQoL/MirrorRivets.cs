@@ -100,8 +100,9 @@ internal static class MirrorRivets
         var initialNodes = ReadNodes(initialMap);
         var finalNodes = ReadNodes(finalMap);
         var faceCentroids = ReadFaceCentroids(mesh);
+        var facePolys = RivetStudioSession.ReadFacePolys(mesh);
 
-        var plan = RivetMirrorMath.Compute(initialNodes, finalNodes, faceCentroids);
+        var plan = RivetMirrorMath.Compute(initialNodes, finalNodes, faceCentroids, allFaces: facePolys);
         if (plan.Adds.Count == 0 && plan.Connects.Count == 0 && plan.Deletes.Count == 0 && plan.Moves.Count == 0) return;
 
         // Hard once-per-operation guard: record only once a real non-empty mirror plan is about to apply.

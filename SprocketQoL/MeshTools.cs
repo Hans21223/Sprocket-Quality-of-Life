@@ -3170,6 +3170,8 @@ public static partial class MeshTools
                 new Tip("Interactive Knife", "Click points across faces to slice clean quads & tris (Ctrl: midpoint snap, Shift: 45° angle lock, Enter: cut)."));
             ui.Button("Bisect plane cut", Ui.Callback(() => KnifeBisectSession.StartBisect(__instance)),
                 new Tip("Bisect Plane Cut", "Drag a 2D line across the viewport to slice the mesh with an adjustable plane and optional cap."));
+            ui.Button("Rivet Studio 2.0...", Ui.Callback(() => RivetStudioSession.Open(__instance)),
+                new Tip("Rivet Studio 2.0", "Generate single, double, zig-zag, or corner rivet rows on selected plates/seams, stamp 3D bolt rings (auto-fitting holes), or restyle/manage Rivet Profiles 1-8 with Ctrl+Z undo."));
             if (isEdge)
             {
                 ui.Button("Pipe / Exhaust / Cable...", Ui.Callback(() => PipeGizmoSession.Start(__instance)),

@@ -26,6 +26,7 @@ public static class PipeBuilderMath
         MandrelBent = 0,
         SmoothSpline = 1,
         CatenarySag = 2,
+        SharpMiter = 3,
     }
 
     public enum PipeEndStyle
@@ -155,9 +156,16 @@ public static class PipeBuilderMath
             return v.LengthSquared() > 1e-8f ? Vector3.Normalize(v) : a;
         }
 
-        if (settings.PathMode == PipePathMode.MandrelBent)
+        if (settings.PathMode == PipePathMode.SharpMiter)
+        {
+            for (int i = 0; i < rawPts.Count; i++)
+                Emit(rawPts[i], rawScales[i], rawNorms[i]);
+        }
+        else if (settings.PathMode == PipePathMode.MandrelBent)
         {
             int n = rawPts.Count;
+            float baseRadius = MathF.Max(0.002f, (float.IsFinite(settings.DiameterMeters) ? settings.DiameterMeters : 0.05f) * 0.5f);
+            float aspect = float.IsFinite(settings.AspectRatio) ? Math.Clamp(settings.AspectRatio, 0.25f, 4f) : 1f;
             float bendReq = float.IsFinite(settings.BendRadiusMeters) ? MathF.Max(0f, settings.BendRadiusMeters) : 0.06f;
             if (!closed) Emit(rawPts[0], rawScales[0], rawNorms[0]);
 
@@ -173,28 +181,52 @@ public static class PipeBuilderMath
                 var vPrev = prev - curr;
                 var vNext = next - curr;
                 float lPrev = vPrev.Length(), lNext = vNext.Length();
-                float maxBend = 0.42f * MathF.Min(lPrev, lNext);
-                float bendR = MathF.Min(bendReq, maxBend);
-                if (bendR > 1e-4f && lPrev > 1e-5f && lNext > 1e-5f)
+                if (lPrev > 1e-5f && lNext > 1e-5f)
                 {
                     var dPrev = vPrev / lPrev;
                     var dNext = vNext / lNext;
-                    if (Vector3.Dot(dPrev, dNext) > -0.9995f)
+                    var uIn = -dPrev;
+                    var uOut = dNext;
+                    float theta = MathF.Acos(Math.Clamp(Vector3.Dot(uIn, uOut), -1f, 1f));
+                    float thetaDeg = theta * (180f / MathF.PI);
+                    if (thetaDeg > 1f && thetaDeg < 178f)
                     {
-                        var pIn = curr + dPrev * bendR;
-                        var pOut = curr + dNext * bendR;
-                        float sIn = Lerp(rawScales[i], rawScales[iPrev], bendR / lPrev);
-                        float sOut = Lerp(rawScales[i], rawScales[iNext], bendR / lNext);
-                        var nIn = BlendNormal(rawNorms[i], rawNorms[iPrev], bendR / lPrev);
-                        var nOut = BlendNormal(rawNorms[i], rawNorms[iNext], bendR / lNext);
-                        for (int k = 0; k <= spanSegs; k++)
+                        float rLocal = baseRadius * rawScales[i];
+                        float rEff = MathF.Max(bendReq, 1.15f * rLocal * MathF.Max(1f, aspect));
+                        float halfTan = MathF.Tan(theta * 0.5f);
+                        float tMax = 0.48f * MathF.Min(lPrev, lNext);
+                        float rArc = MathF.Min(rEff, tMax / MathF.Max(1e-4f, halfTan));
+                        float trim = rArc * halfTan;
+                        var bisec = dPrev + dNext;
+                        if (trim > 1e-4f && rArc > 1e-4f && bisec.LengthSquared() > 1e-10f)
                         {
-                            float t = k / (float)spanSegs;
-                            float omt = 1f - t;
-                            var pt = omt * omt * pIn + 2f * omt * t * curr + t * t * pOut;
-                            Emit(pt, Lerp(sIn, sOut, t), BlendNormal(nIn, nOut, t));
+                            bisec = Vector3.Normalize(bisec);
+                            var pIn = curr + dPrev * trim;
+                            var pOut = curr + dNext * trim;
+                            float centerDist = rArc / MathF.Max(1e-4f, MathF.Cos(theta * 0.5f));
+                            var arcCenter = curr + bisec * centerDist;
+                            var rVec0 = pIn - arcCenter;
+                            var rVec1 = pOut - arcCenter;
+                            var uArc = Vector3.Normalize(rVec0);
+                            var vRaw = rVec1 - uArc * Vector3.Dot(rVec1, uArc);
+                            if (vRaw.LengthSquared() > 1e-10f)
+                            {
+                                var vArc = Vector3.Normalize(vRaw);
+                                float sIn = Lerp(rawScales[i], rawScales[iPrev], trim / lPrev);
+                                float sOut = Lerp(rawScales[i], rawScales[iNext], trim / lNext);
+                                var nIn = BlendNormal(rawNorms[i], rawNorms[iPrev], trim / lPrev);
+                                var nOut = BlendNormal(rawNorms[i], rawNorms[iNext], trim / lNext);
+                                int arcSteps = Math.Max(spanSegs, (int)MathF.Ceiling(thetaDeg / 12f));
+                                for (int k = 0; k <= arcSteps; k++)
+                                {
+                                    float frac = k / (float)arcSteps;
+                                    float ang = theta * frac;
+                                    var pt = arcCenter + (uArc * MathF.Cos(ang) + vArc * MathF.Sin(ang)) * rArc;
+                                    Emit(pt, Lerp(sIn, sOut, frac), BlendNormal(nIn, nOut, frac));
+                                }
+                                continue;
+                            }
                         }
-                        continue;
                     }
                 }
                 Emit(curr, rawScales[i], rawNorms[i]);
@@ -343,10 +375,11 @@ public static class PipeBuilderMath
             var tangents = ComputeTangents(spine, closed);
             ComputeParallelTransportFrames(spine, tangents, sNorms, arcLen, totalLen, closed, rotRad, out var normals, out var binormals);
 
-            // Emit swept rings with inner-bend anti-kink clamping.
+            // Emit swept rings with 3D bend-plane bisector miter compensation (preserving perpendicular width 1.00x).
             var ringStarts = new int[rc];
             float corrDepth = Math.Clamp(settings.CorrugationDepth, 0.04f, 0.45f);
             float helixPitch = MathF.Max(0.01f, 3.2f * baseRadius * 2f);
+            float maxMiter = settings.PathMode == PipePathMode.SharpMiter ? 2.0f : 1.42f;
 
             for (int i = 0; i < rc; i++)
             {
@@ -360,26 +393,30 @@ public static class PipeBuilderMath
                 var nAxis = normals[i] * ct + binormals[i] * st;
                 var bAxis = -normals[i] * st + binormals[i] * ct;
 
-                // Inner-bend anti-kink guard: compress inward offset on tight bends so adjacent rings never cross.
-                Vector3 inBendDir = Vector3.Zero;
-                float maxInward = float.PositiveInfinity;
+                // 3D bend-plane bisector miter compensation: stretches ONLY the bend-plane component by 1/cos(dTheta/2).
+                Vector3 bPlane = Vector3.Zero;
+                float miterScale = 1f;
                 if (closed || (i > 0 && i + 1 < rc))
                 {
                     int iPrev = (i - 1 + rc) % rc;
                     int iNext = (i + 1) % rc;
-                    var tPrev = spine[i] - spine[iPrev];
-                    var tNext = spine[iNext] - spine[i];
-                    float lPrev = tPrev.Length(), lNext = tNext.Length();
-                    if (lPrev > 1e-5f && lNext > 1e-5f)
+                    var vIn = spine[i] - spine[iPrev];
+                    var vOut = spine[iNext] - spine[i];
+                    float lIn = vIn.Length(), lOut = vOut.Length();
+                    if (lIn > 1e-5f && lOut > 1e-5f)
                     {
-                        var dDiff = (tNext / lNext) - (tPrev / lPrev);
-                        float dLen = dDiff.Length();
-                        float avgSeg = 0.5f * (lPrev + lNext);
-                        float kappa = dLen / MathF.Max(1e-4f, avgSeg);
-                        if (kappa * rLocal * MathF.Max(1f, aspect) > 0.80f && dLen > 1e-6f)
+                        var uIn = vIn / lIn;
+                        var uOut = vOut / lOut;
+                        float dTheta = MathF.Acos(Math.Clamp(Vector3.Dot(uIn, uOut), -1f, 1f));
+                        if (dTheta > 1e-3f)
                         {
-                            inBendDir = dDiff / dLen;
-                            maxInward = MathF.Min(0.80f / kappa, 0.45f * MathF.Min(lPrev, lNext));
+                            var turnVec = uOut - uIn;
+                            turnVec -= tangents[i] * Vector3.Dot(turnVec, tangents[i]);
+                            if (turnVec.LengthSquared() > 1e-10f)
+                            {
+                                bPlane = Vector3.Normalize(turnVec);
+                                miterScale = MathF.Min(1f / MathF.Max(0.45f, MathF.Cos(dTheta * 0.5f)), maxMiter);
+                            }
                         }
                     }
                 }
@@ -396,10 +433,10 @@ public static class PipeBuilderMath
                 for (int k = 0; k < profCount; k++)
                 {
                     var off = nAxis * (prof2D[k].X * rLocal) + bAxis * (prof2D[k].Y * rLocal);
-                    if (inBendDir != Vector3.Zero)
+                    if (miterScale > 1.0001f)
                     {
-                        float proj = Vector3.Dot(off, inBendDir);
-                        if (proj > maxInward) off -= inBendDir * (proj - maxInward);
+                        float proj = Vector3.Dot(off, bPlane);
+                        off += bPlane * (proj * (miterScale - 1f));
                     }
                     if (slashTan > 0f)
                     {
@@ -411,8 +448,50 @@ public static class PipeBuilderMath
                 }
             }
 
-            // Connect rings into outward-wound quads (Cross(b-a, d-a) points outward).
+            // SharpMiter: mark all circumferential profile edges around every interior/closed corner ring as Hard.
+            if (settings.PathMode == PipePathMode.SharpMiter)
+            {
+                int firstMiter = closed ? 0 : 1;
+                int lastMiter = closed ? rc - 1 : rc - 2;
+                for (int i = firstMiter; i <= lastMiter; i++)
+                {
+                    int r0 = ringStarts[i];
+                    for (int k = 0; k < profCount; k++)
+                        hardEdges.Add(EdgeKey(r0 + k, r0 + (k + 1) % profCount));
+                }
+            }
+
+            // Longitudinal ring non-crossing projection (open & closed loops): eliminates backward-crossing inner quads
+            // on extreme hairpin bends WITHOUT shrinking radial wall thickness (multi-pass until crossing-free).
             int segCount = closed ? rc : rc - 1;
+            for (int pass = 0; pass < 12; pass++)
+            {
+                bool anyFixed = false;
+                for (int i = 0; i < segCount; i++)
+                {
+                    int iNext = (i + 1) % rc;
+                    var segVec = spine[iNext] - spine[i];
+                    float segLen = segVec.Length();
+                    if (segLen < 1e-6f) continue;
+                    var segT = segVec / segLen;
+                    int r0 = ringStarts[i];
+                    int r1 = ringStarts[iNext];
+                    for (int k = 0; k < profCount; k++)
+                    {
+                        int v0 = r0 + k, v1 = r1 + k;
+                        if (Vector3.Dot(verts[v1] - verts[v0], segT) < 0f)
+                        {
+                            var avg = 0.5f * (verts[v0] + verts[v1]);
+                            verts[v0] = avg - segT * 1e-4f;
+                            verts[v1] = avg + segT * 1e-4f;
+                            anyFixed = true;
+                        }
+                    }
+                }
+                if (!anyFixed) break;
+            }
+
+            // Connect rings into outward-wound quads (Cross(b-a, d-a) points outward).
             for (int i = 0; i < segCount; i++)
             {
                 int r0 = ringStarts[i];

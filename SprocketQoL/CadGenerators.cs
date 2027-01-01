@@ -514,7 +514,7 @@ public static class CadGenerators
                 for (int k = 0; k < nSides; k++)
                 {
                     int kn = (k + 1) % nSides;
-                    AddSafeQuad(outVerts, outFaces, r0[k], r1[k], r1[kn], r0[kn]);
+                    AddSafeQuad(outVerts, outFaces, r0[k], r0[kn], r1[kn], r1[k]);
                 }
             }
 
@@ -747,7 +747,9 @@ public static class CadGenerators
         float widthMeters = 0.018f,
         float heightMeters = 0.005f,
         float ripplePitchMeters = 0.010f,
-        int crossSegs = 4)
+        int crossSegs = 4,
+        bool flipSide = false,
+        bool mirrorX = false)
     {
         if (pos == null || pos.Count == 0)
             return GeneratedMesh.Fail("Mesh has no vertices.");
@@ -787,6 +789,14 @@ public static class CadGenerators
         if (chains.Count == 0)
             return GeneratedMesh.Fail("Selected edges did not form a valid weld chain.");
 
+        // Compute mesh centroid for opposing-normal fallback (instead of hardcoded +Y).
+        var meshCentroid = Vector3.Zero;
+        if (pos.Count > 0)
+        {
+            for (int i = 0; i < pos.Count; i++) meshCentroid += pos[i];
+            meshCentroid /= pos.Count;
+        }
+
         var outVerts = new List<Vector3>();
         var outFaces = new List<int[]>();
 
@@ -818,7 +828,15 @@ public static class CadGenerators
                 if (nSum.LengthSquared() < 1e-8f && vertNormals.TryGetValue(vi, out var vn))
                     nSum = vn;
 
-                Vector3 nUnit = nSum.LengthSquared() > 1e-8f ? Vector3.Normalize(nSum) : Vector3.UnitY;
+                Vector3 nUnit;
+                if (nSum.LengthSquared() > 1e-8f)
+                    nUnit = Vector3.Normalize(nSum);
+                else
+                {
+                    var away = pos[vi] - meshCentroid;
+                    nUnit = away.LengthSquared() > 1e-8f ? Vector3.Normalize(away) : Vector3.UnitY;
+                }
+                if (flipSide) nUnit = -nUnit;
                 chainNorm.Add(nUnit);
             }
 
@@ -931,13 +949,55 @@ public static class CadGenerators
                 }
             }
 
+            // Emit outward-wound quads along the bead: Cross(r0[c+1]-r0[c], r1[c]-r0[c]) = Cross(+side, +tang) = +norm.
             int rSegs = closed ? m : m - 1;
             for (int i = 0; i < rSegs; i++)
             {
                 var r0 = rows[i];
                 var r1 = rows[(i + 1) % m];
                 for (int c = 0; c < cSegs; c++)
-                    AddSafeQuad(outVerts, outFaces, r0[c], r1[c], r1[c + 1], r0[c + 1]);
+                    AddSafeQuad(outVerts, outFaces, r0[c], r0[c + 1], r1[c + 1], r1[c]);
+            }
+
+            // Seal open weld torch ends (i = 0 and i = m - 1) with outward-wound fan triangles anchored to chord midpoint.
+            if (!closed && m >= 2)
+            {
+                var rStart = rows[0];
+                int midStart = outVerts.Count;
+                outVerts.Add(0.5f * (outVerts[rStart[0]] + outVerts[rStart[cols - 1]]));
+                for (int c = 0; c < cSegs; c++)
+                {
+                    int a = midStart, b = rStart[c + 1], d = rStart[c];
+                    if (!MeshPlans.ZeroNormal(outVerts[a], outVerts[b], outVerts[d]))
+                        outFaces.Add(new[] { a, b, d });
+                }
+
+                var rEnd = rows[m - 1];
+                int midEnd = outVerts.Count;
+                outVerts.Add(0.5f * (outVerts[rEnd[0]] + outVerts[rEnd[cols - 1]]));
+                for (int c = 0; c < cSegs; c++)
+                {
+                    int a = midEnd, b = rEnd[c], d = rEnd[c + 1];
+                    if (!MeshPlans.ZeroNormal(outVerts[a], outVerts[b], outVerts[d]))
+                        outFaces.Add(new[] { a, b, d });
+                }
+            }
+        }
+
+        // MirrorX: duplicate across X=0 and reverse face winding so mirrored welds keep outward normals!
+        if (mirrorX && outVerts.Count > 0 && outFaces.Count > 0)
+        {
+            int vOff = outVerts.Count;
+            int fCount = outFaces.Count;
+            for (int i = 0; i < vOff; i++)
+                outVerts.Add(new Vector3(-outVerts[i].X, outVerts[i].Y, outVerts[i].Z));
+            for (int i = 0; i < fCount; i++)
+            {
+                var f = outFaces[i];
+                var mf = new int[f.Length];
+                for (int k = 0; k < f.Length; k++)
+                    mf[k] = f[f.Length - 1 - k] + vOff;
+                outFaces.Add(mf);
             }
         }
 

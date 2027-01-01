@@ -129,7 +129,8 @@ public static class RightClickMenu
             || ShrinkwrapSession.PointerOver || ReferenceBlueprints.PointerOver || FlushMountSession.Picking
             || PartPaintStudio.SuppressSelect || PartPaintStudio.PointerOver || TransformOrientation.PointerOverHud || ViewportToolbar.PointerOver
             || ScatterSession.PointerOver || PartPatterns.PointerOver
-            || PipeGizmoSession.PointerOver || PipeGizmoSession.ConsumesViewportClick) return true;
+            || PipeGizmoSession.PointerOver || PipeGizmoSession.ConsumesViewportClick
+            || RivetStudioSession.PointerOver || RivetStudioSession.ConsumesViewportClick) return true;
         if (EditorModal.BlocksInput || MeshTools.Typing() || Time.frameCount - Hotkeys.TransformFrame <= 2) return false;
         if (Mouse.current is not { } mouse || !Held()) return false;
         var btn = TriggerButton(mouse);
@@ -316,6 +317,7 @@ public static class RightClickMenu
         new("Mesh tools (QoL)", "Poke face", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.PokeFace)),
         new("Mesh tools (QoL)", "Spin / Lathe", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.SpinLathe)),
         new("Mesh tools (QoL)", "Pipe / Exhaust / Cable Studio...", None, Always, s => PipeGizmoSession.Start(s.Shape)),
+        new("Mesh tools (QoL)", "Rivet Studio 2.0...", None, Shape, s => RivetStudioSession.Open(s.Shape)),
         new("Mesh tools (QoL)", "Shell / Spaced armour", None, Shape, s => CadGeneratorSessions.StartShell(s.Shape!)),
         new("Mesh tools (QoL)", "3D RHA Weld Bead", None, Shape, s => CadGeneratorSessions.StartWeldBead(s.Shape!)),
         new("Mesh tools (QoL)", "LoopTools: Relax", None, Shape, s => MeshTools.RunPopupTool(s.Shape!, ToolId.Relax)),

@@ -697,7 +697,7 @@ public sealed class DesignEditor : MonoBehaviour
                 foreach (var (feature, leave) in new (string, Action)[] { ("Right-click menu", RightClickMenu.Close), ("Wheel customizer", RadialWheelCustomizer.Close), ("Mesh tools", MeshTools.LeftEditor),
                              ("Gear speeds", GearSpeeds.LeftEditor), ("Predictive build assist", BuildAssist.LeftEditor), ("Mesh selection", MeshSelection.LeftEditor),
                              ("QoL Workshop", WorkshopLibrary.LeftEditor), ("Tool search", CommandPalette.LeftEditor), ("Part patterns", PartPatterns.LeftEditor),
-                             ("Own paint", PartPaint.LeftEditor), ("Paint studio", PartPaintStudio.LeftEditor), ("Transform orientation", TransformOrientation.LeftEditor), ("Bottom toolbar", ViewportToolbar.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("Tool drag assist", ToolDragAssist.LeftEditor), ("Bridge gizmo", BridgeGizmo.Cancel), ("Cloth session", ClothSession.LeftEditor), ("Boolean session", BooleanSession.LeftEditor), ("Scatter session", ScatterSession.LeftEditor), ("Knife / Bisect", KnifeBisectSession.LeftEditor), ("CAD generators", CadGeneratorSessions.LeftEditor), ("Pipe Studio", PipeGizmoSession.LeftEditor), ("Flush-mount", FlushMountSession.LeftEditor), ("Shrinkwrap", ShrinkwrapSession.LeftEditor), ("3D blueprints", ReferenceBlueprints.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("Drawing Studio", DrawingStudio.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor), ("Turret preview", TurretPreview.LeftEditor) })
+                             ("Own paint", PartPaint.LeftEditor), ("Paint studio", PartPaintStudio.LeftEditor), ("Transform orientation", TransformOrientation.LeftEditor), ("Bottom toolbar", ViewportToolbar.LeftEditor), ("Part highlight", PartHighlightToggle.LeftEditor), ("Tool drag assist", ToolDragAssist.LeftEditor), ("Bridge gizmo", BridgeGizmo.Cancel), ("Cloth session", ClothSession.LeftEditor), ("Boolean session", BooleanSession.LeftEditor), ("Scatter session", ScatterSession.LeftEditor), ("Knife / Bisect", KnifeBisectSession.LeftEditor), ("CAD generators", CadGeneratorSessions.LeftEditor), ("Pipe Studio", PipeGizmoSession.LeftEditor), ("Rivet Studio", RivetStudioSession.LeftEditor), ("Flush-mount", FlushMountSession.LeftEditor), ("Shrinkwrap", ShrinkwrapSession.LeftEditor), ("3D blueprints", ReferenceBlueprints.LeftEditor), ("OBJ menu", ObjTransfer.LeftEditor), ("Drawing Studio", DrawingStudio.LeftEditor), ("QoL panel", QolPanel.Close), ("Part visibility", IsolateView.LeftEditor), ("Mirror rivets", MirrorRivets.LeftEditor), ("Rivet assist", RivetAssist.LeftEditor), ("Turret preview", TurretPreview.LeftEditor) })
                     Ui.Guard(feature, leave);
             }
         });
@@ -747,6 +747,7 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Knife / Bisect", KnifeBisectSession.Tick);
             Ui.Guard("CAD generators", CadGeneratorSessions.Tick);
             Ui.Guard("Pipe Studio", PipeGizmoSession.Tick);
+            Ui.Guard("Rivet Studio", RivetStudioSession.Tick);
             Ui.Guard("Flush-mount", FlushMountSession.Tick);
             Ui.Guard("Shrinkwrap", ShrinkwrapSession.Tick);
             Ui.Guard("3D blueprints", ReferenceBlueprints.Tick);
@@ -757,7 +758,7 @@ public sealed class DesignEditor : MonoBehaviour
             Ui.Guard("Turret preview", TurretPreview.Update);
             Ui.Guard("Proportional ring tag", MeshTools.UpdateProportionalRingTag);
             Ui.Guard("Rivet assist", RivetAssist.Tick);
-            if (!ToolDragAssist.Active && !KnifeBisectSession.BlocksHotkeys && !CadGeneratorSessions.BlocksHotkeys && !PipeGizmoSession.BlocksHotkeys && !FlushMountSession.BlocksHotkeys && !ShrinkwrapSession.BlocksHotkeys && !ReferenceBlueprints.BlocksHotkeys)
+            if (!ToolDragAssist.Active && !KnifeBisectSession.BlocksHotkeys && !CadGeneratorSessions.BlocksHotkeys && !PipeGizmoSession.BlocksHotkeys && !RivetStudioSession.BlocksHotkeys && !FlushMountSession.BlocksHotkeys && !ShrinkwrapSession.BlocksHotkeys && !ReferenceBlueprints.BlocksHotkeys)
             {
                 Ui.Guard("Mesh tools keys", MeshTools.Keys);
                 if (!MeshTools.Typing() && !PhotoShot.Capturing && !DrawingSheet.Capturing)
@@ -2259,6 +2260,7 @@ public sealed class DesignEditor : MonoBehaviour
         Ui.Guard("Knife / Bisect", KnifeBisectSession.LeftEditor);
         Ui.Guard("CAD generators", CadGeneratorSessions.LeftEditor);
         Ui.Guard("Pipe Studio", PipeGizmoSession.LeftEditor);
+        Ui.Guard("Rivet Studio", RivetStudioSession.LeftEditor);
         Ui.Guard("Flush-mount", FlushMountSession.LeftEditor);
         Ui.Guard("Shrinkwrap", ShrinkwrapSession.LeftEditor);
         Ui.Guard("3D blueprints", ReferenceBlueprints.LeftEditor);
@@ -2303,6 +2305,7 @@ public sealed class DesignEditor : MonoBehaviour
                 Ui.Guard("Knife / Bisect", KnifeBisectSession.Draw);
                 Ui.Guard("CAD generators", CadGeneratorSessions.Draw);
                 Ui.Guard("Pipe Studio", PipeGizmoSession.Draw);
+                Ui.Guard("Rivet Studio", RivetStudioSession.Draw);
                 Ui.Guard("Flush-mount", FlushMountSession.Draw);
                 Ui.Guard("Shrinkwrap", ShrinkwrapSession.Draw);
                 Ui.Guard("3D blueprints", ReferenceBlueprints.Draw);

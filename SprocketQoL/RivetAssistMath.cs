@@ -63,12 +63,78 @@ internal static class RivetAssistMath
     }
 
     /// Builds an orthonormal basis `(N, U, V)` on the face plane, preferring horizontal world X/Z for `U`.
-    internal static (Vector3 N, Vector3 U, Vector3 V) BuildFaceBasis(Vector3 faceNormal)
+    internal static (Vector3 N, Vector3 U, Vector3 V) BuildFaceBasis(Vector3 faceNormal) =>
+        BuildFaceBasis(faceNormal, null, null);
+
+    /// Builds an orthonormal basis `(N, U, V)` on the face plane, aligning `U` to the nearest edge of `faceCorners`
+    /// (relative to `refPoint`, or longest edge if `refPoint` is null) so 0°/45°/90° and Align snaps follow angled plates!
+    internal static (Vector3 N, Vector3 U, Vector3 V) BuildFaceBasis(
+        Vector3 faceNormal,
+        IReadOnlyList<Vector3>? faceCorners,
+        Vector3? refPoint = null)
     {
         float lenSq = faceNormal.LengthSquared();
         Vector3 n = (Finite(faceNormal) && lenSq >= 1e-12f)
             ? faceNormal / MathF.Sqrt(lenSq)
             : Vector3.UnitY;
+
+        if (faceCorners != null && faceCorners.Count >= 2)
+        {
+            int count = faceCorners.Count;
+            Vector3 bestDir = default;
+            bool found = false;
+
+            if (refPoint is { } rp && Finite(rp))
+            {
+                float bestDistSq = float.PositiveInfinity;
+                for (int i = 0; i < count; i++)
+                {
+                    Vector3 a = ProjectToPlane(faceCorners[i], rp, n);
+                    Vector3 b = ProjectToPlane(faceCorners[(i + 1) % count], rp, n);
+                    Vector3 edge = b - a;
+                    float eLenSq = edge.LengthSquared();
+                    if (eLenSq < 1e-8f) continue;
+                    float t = Math.Clamp(Vector3.Dot(rp - a, edge) / eLenSq, 0f, 1f);
+                    float dSq = Vector3.DistanceSquared(rp, a + edge * t);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestDir = edge / MathF.Sqrt(eLenSq);
+                        found = true;
+                    }
+                }
+            }
+            else
+            {
+                float maxLenSq = 1e-8f;
+                Vector3 origin = faceCorners[0];
+                for (int i = 0; i < count; i++)
+                {
+                    Vector3 a = ProjectToPlane(faceCorners[i], origin, n);
+                    Vector3 b = ProjectToPlane(faceCorners[(i + 1) % count], origin, n);
+                    Vector3 edge = b - a;
+                    float eLenSq = edge.LengthSquared();
+                    if (eLenSq > maxLenSq)
+                    {
+                        maxLenSq = eLenSq;
+                        bestDir = edge / MathF.Sqrt(eLenSq);
+                        found = true;
+                    }
+                }
+            }
+
+            if (found)
+            {
+                Vector3 uEdge = bestDir - n * Vector3.Dot(bestDir, n);
+                float uLen = uEdge.Length();
+                if (uLen > 1e-5f)
+                {
+                    uEdge /= uLen;
+                    Vector3 vEdge = Vector3.Normalize(Vector3.Cross(n, uEdge));
+                    return (n, uEdge, vEdge);
+                }
+            }
+        }
 
         Vector3 refAxis = MathF.Abs(Vector3.Dot(n, Vector3.UnitX)) < 0.9f ? Vector3.UnitX : Vector3.UnitZ;
         Vector3 u = refAxis - n * Vector3.Dot(refAxis, n);
@@ -100,7 +166,7 @@ internal static class RivetAssistMath
         if (!Finite(origin) || !Finite(rawEnd) || !Finite(faceNormal) || faceNormal.LengthSquared() < 1e-12f)
             return (rawEnd, "");
 
-        var (n, u, v) = BuildFaceBasis(faceNormal);
+        var (n, u, v) = BuildFaceBasis(faceNormal, faceCorners, origin);
         Vector3 end = ProjectToPlane(rawEnd, origin, n);
 
         // 1. Existing rivet endpoint snap
@@ -237,12 +303,13 @@ internal static class RivetAssistMath
         Vector3 rawPos,
         Vector3 faceNormal,
         IReadOnlyList<Vector3>? existingRivets,
-        float alignDist = 0.012f)
+        float alignDist = 0.012f,
+        IReadOnlyList<Vector3>? faceCorners = null)
     {
         if (!Finite(rawPos) || !Finite(faceNormal) || faceNormal.LengthSquared() < 1e-12f || existingRivets == null || alignDist <= 0f)
             return (rawPos, "");
 
-        var (n, u, v) = BuildFaceBasis(faceNormal);
+        var (n, u, v) = BuildFaceBasis(faceNormal, faceCorners, rawPos);
         float bestDU = alignDist;
         float bestDV = alignDist;
         float deltaU = 0f;
@@ -278,12 +345,13 @@ internal static class RivetAssistMath
         Vector3 faceNormal,
         IReadOnlyList<Vector3>? existingRivets,
         float pointSnapDist = 0.015f,
-        float alignDist = 0.012f)
+        float alignDist = 0.012f,
+        IReadOnlyList<Vector3>? faceCorners = null)
     {
         if (!Finite(rawPos) || !Finite(faceNormal) || faceNormal.LengthSquared() < 1e-12f || existingRivets == null)
             return (rawPos, "");
 
-        var (n, _, _) = BuildFaceBasis(faceNormal);
+        var (n, _, _) = BuildFaceBasis(faceNormal, faceCorners, rawPos);
 
         if (pointSnapDist > 0f)
         {
@@ -306,7 +374,7 @@ internal static class RivetAssistMath
             if (found) return (bestPos, "Rivet");
         }
 
-        return SnapPoint(rawPos, faceNormal, existingRivets, alignDist);
+        return SnapPoint(rawPos, faceNormal, existingRivets, alignDist, faceCorners);
     }
 
     internal readonly record struct ScreenRivet(
@@ -318,13 +386,17 @@ internal static class RivetAssistMath
 
     /// Collects non-deleted rivet indices (both manual and generated/auto) whose projected screen position falls inside
     /// the 2D box (normalized regardless of drag direction) and in front of `nearClip`.
+    /// When `frontOnly` is true and `localNormals` + `localCameraPos` are provided, skips back-facing rivets!
     internal static List<int> CollectIndicesInBox(
         IReadOnlyList<ScreenRivet> rivets,
         float x0,
         float y0,
         float x1,
         float y1,
-        float nearClip = 0f)
+        float nearClip = 0f,
+        bool frontOnly = false,
+        IReadOnlyList<Vector3>? localNormals = null,
+        Vector3? localCameraPos = null)
     {
         var result = new List<int>();
         if (rivets == null || rivets.Count == 0) return result;
@@ -334,14 +406,27 @@ internal static class RivetAssistMath
         float maxX = MathF.Max(x0, x1);
         float minY = MathF.Min(y0, y1);
         float maxY = MathF.Max(y0, y1);
+        bool checkFront = frontOnly && localNormals != null && localCameraPos is { } cp && Finite(cp);
+        Vector3 camPos = localCameraPos ?? Vector3.Zero;
 
         for (int i = 0; i < rivets.Count; i++)
         {
             var r = rivets[i];
             if (r.IsDeleted || !Finite(r.ScreenPos)) continue;
             if (r.ScreenPos.Z <= nearClip) continue;
-            if (r.ScreenPos.X >= minX && r.ScreenPos.X <= maxX && r.ScreenPos.Y >= minY && r.ScreenPos.Y <= maxY)
-                result.Add(r.Index);
+            if (r.ScreenPos.X < minX || r.ScreenPos.X > maxX || r.ScreenPos.Y < minY || r.ScreenPos.Y > maxY) continue;
+            if (checkFront && i < localNormals!.Count)
+            {
+                Vector3 n = localNormals[i];
+                if (Finite(n) && n.LengthSquared() > 1e-8f)
+                {
+                    Vector3 toCam = camPos - r.LocalPos;
+                    float toCamLen = toCam.Length();
+                    if (toCamLen > 1e-6f && Vector3.Dot(Vector3.Normalize(n), toCam / toCamLen) <= -0.05f)
+                        continue;
+                }
+            }
+            result.Add(r.Index);
         }
         return result;
     }

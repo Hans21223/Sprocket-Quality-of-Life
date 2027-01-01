@@ -1,3 +1,25 @@
+# Quality of Life 2.0.2
+
+### New Features & Overhauls
+
+- **Rivet Studio 2.0:**
+  - **Floating `RIVET STUDIO 2.0` Window (`Plate / Seam`, `Bolt Ring`, `Profile / Manage` tabs):** Accessible from `Build` / `3D Modeling & Selection`, Radial Wheel, Right-Click Menu, `Ctrl+Space` Search, and a compact `[Rivet Studio 2.0]` pill in native Rivet mode. Works directly in `Points`, `Edges`, `Faces`, or `Rivets` modes with live 3D Cyan + Amber mirror previews and single-step `Ctrl+Z` undo.
+  - **1-Click Plate Perimeter & Edge-Seam Riveting:** Rivet selected armour faces or edge chains with `Single Row`, `Double Parallel`, `Double Zig-Zag`, and `Corners Only` styles, dihedral `Crease (°)` filtering (skips smooth internal subdivision quads), automatic narrow-strip center-spine collapse, corner double-rivet prevention, and existing-rivet overlap deduplication.
+  - **Interactive 3D Bolt Circle & 1-Click Auto-Fitted Hole Collars:** Auto-fits bolt rings around selected circular hole edge loops, or hover any plate to stamp circular bolt rings live (`Scroll` adjusts radius, `Shift+Scroll` adjusts bolt count `3–48`).
+  - **Live Profile `1–8` Editor & Selective Management:** Edit `Head Model`, `Diameter`, `Height`, `Spacing`, and `Padding` across Profiles `1–8`, plus 1-click **Restyle Selected Faces**, **Bake Auto → Manual**, and **Clear Selected Faces Only**.
+  - **Viewport Rivet Assist & MirrorRivets 2.0:** Plate-edge-aligned `0°/45°/90°` snapping on compound-angled turret cheeks, `Ctrl+Scroll` live spacing in native Rivet `Add` mode, **Front-Only** default on `B` Box-Select (`Z` toggles `Front Only ↔ Through All`, `1–8` restyles boxed rivets to Profile `1–8`), and 3D point-on-face MirrorRivets 2.0 fallback (works cleanly on centered `X = 0` glacis plates and Boolean-cut plates).
+- **Pipe Studio 2.0 Workflow & Bend Upgrades:**
+  - **Anti-Pinch Circular Arc Bends & `Sharp Miter` Path Mode:** Upgraded `Mandrel Bent` to constant-curvature 3D circular arcs, added 3D bend-plane miter compensation + longitudinal ring non-crossing projection (eliminating inner-elbow squeezing and dark vertical slits on acute `90°–150°` turns), and added a 4th **`Sharp Miter`** path mode with crisp hard-edged welded stove-pipe seams.
+  - **Full Gizmo Space Integration (`Global / Plate / Local / Normal / Ref`):** Pipe Studio's 3D `X/Y/Z` Move/Scale/Rotate gizmo now aligns live to the active Gizmo Space (including sloped armour plates in `Plate` mode and pipe centerline tangent + surface normal in `Normal` mode).
+  - **Base-Game Mirror (`Symmetry`) Sync, Auto-Loop Finish & `Delete` Key:** Pipe Studio's `Mirror X` now syncs bidirectionally with Sprocket's base-game Mirror toggle; added `Auto-Loop: ON / OFF` (snap-to-close on start node, drag-to-close endpoints, or auto-close on Apply) and safe `Delete` / `Shift+Delete` node/pipe removal.
+- **3D Weld Bead `Side` & `Mirror X` Controls:** Added `Side: Outward / Flipped` and `Mirror X: ON / OFF` (defaulting to Symmetry) toggles to the `WELD BEAD` popup.
+
+### Bug Fixes
+
+- **Fixed Pipe Studio Inner-Bend Squeezing & Self-Intersection Slits:** Removed the sample-spacing-dependent radial crush that flattened closely subdivided elbows.
+- **Fixed Pipe Studio `[+]` Tip-Extend Overlap When Zoomed Out:** Enforced minimum screen-space clearance (`108 px` on the selected node) and hid cluttered midpoint handles on tiny zoomed-out segments.
+- **Fixed 3D Weld Bead & Legacy Tube Inside-Out / Flipped Faces:** Corrected quad corner winding so all weld bead faces and new sealed torch end-caps face outward, and replaced hardcoded `+Y` opposing-normal fallback with mesh-centroid outward orientation.
+
 # Quality of Life 2.0.1
 
 ### New Features & Overhauls
