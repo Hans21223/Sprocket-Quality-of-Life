@@ -3220,12 +3220,9 @@ public static partial class MeshTools
         if (isVertex || isFace)
         {
             Ui.Section(layout, "Shape editing");
-            if (isVertex || showAll)
-            {
-                var flattenTip = new Tip("Flatten", "Select three or more points or a face, then choose a mode. Level and axis modes also work with two points. Best-fit makes one flat plane; level makes one height. Sideways keeps one X position; lengthways keeps one Z position. Click the mode to change it. Mirror applies; Ctrl+Z undoes the edit.");
-                ui.Button("Flatten (P)", Ui.Callback(() => Flatten(__instance)), flattenTip);
-                ui.Button(FlattenNames[(int)flattenMode], Ui.Callback(() => { CycleFlattenMode(); __instance.RequestRedraw(); }), flattenTip);
-            }
+            var flattenTip = new Tip("Flatten", "Select three or more points or a face, then choose a mode. Level and axis modes also work with two points. Best-fit makes one flat plane; level makes one height. Sideways keeps one X position; lengthways keeps one Z position. Click the mode to change it. Mirror applies; Ctrl+Z undoes the edit.");
+            ui.Button("Flatten (P)", Ui.Callback(() => Flatten(__instance)), flattenTip);
+            ui.Button(FlattenNames[(int)flattenMode], Ui.Callback(() => { CycleFlattenMode(); __instance.RequestRedraw(); }), flattenTip);
             if (isFace)
             {
                 var insetTip = new Tip("Inset", "In Faces mode, select faces and choose a width in millimetres. Inset adds a smaller inner face with a border around it. Adjacent selected faces inset together. Mirror applies; Ctrl+Z undoes the edit.");

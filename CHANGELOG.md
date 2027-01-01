@@ -1,3 +1,9 @@
+# Quality of Life 2.0.5
+
+### Bug Fixes
+
+- **Restored `Flatten (P)` Button in `Faces` Mode:** `Flatten (P)` and its mode selector now appear directly under **Shape editing** in both **Points** and **Faces** modes (previously hidden in `Faces` mode unless `Show all build tools` was enabled).
+
 # Quality of Life 2.0.4
 
 ### Bug Fixes
