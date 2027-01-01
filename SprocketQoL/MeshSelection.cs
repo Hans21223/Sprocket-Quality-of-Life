@@ -500,12 +500,35 @@ internal static class MeshSelection
                     if (bestSliver >= 0) faceLayers.Add((bestSliver, bestSliverDist, false));
                 }
 
-                // Filter to Stage 1 + Stage 2 (if throughPlate)
+                // Filter to Stage 1 + Stage 2 (if throughPlate).
+                // In X-Ray view (cutaway), Sprocket hides front-facing exterior walls so the player sees and clicks
+                // the back-facing interior walls (Dot(face.normal, dir) > 0). Prioritize back-facing inside faces first
+                // so clicking in X-Ray selects the inside face (matching vanilla Sprocket), keeping cutaway outside faces
+                // reachable via Alt+N / Alt+Scroll cycling.
                 var eligibleFaces = new List<MeshPicking.RankedHit>(faceLayers.Count);
-                foreach (var (fid, dist, occ) in faceLayers)
+                if (xRayMode)
                 {
-                    if (occ && !throughPlate && !xRayMode) continue;
-                    eligibleFaces.Add(new MeshPicking.RankedHit(new MeshPicking.Hit(fid, 0f, dist, 0f, new(pointer.x, pointer.y)), occ));
+                    var insideFaces = new List<MeshPicking.RankedHit>(faceLayers.Count);
+                    var outsideFaces = new List<MeshPicking.RankedHit>(faceLayers.Count);
+                    foreach (var (fid, dist, _) in faceLayers)
+                    {
+                        var f = mesh.faces[fid];
+                        bool isInside = f != null && Vector3.Dot(f.normal, dir) > 0f;
+                        if (isInside)
+                            insideFaces.Add(new MeshPicking.RankedHit(new MeshPicking.Hit(fid, 0f, dist, 0f, new(pointer.x, pointer.y)), IsOccluded: insideFaces.Count > 0));
+                        else
+                            outsideFaces.Add(new MeshPicking.RankedHit(new MeshPicking.Hit(fid, 0f, dist, 0f, new(pointer.x, pointer.y)), IsOccluded: true));
+                    }
+                    eligibleFaces.AddRange(insideFaces);
+                    eligibleFaces.AddRange(outsideFaces);
+                }
+                else
+                {
+                    foreach (var (fid, dist, occ) in faceLayers)
+                    {
+                        if (occ && !throughPlate) continue;
+                        eligibleFaces.Add(new MeshPicking.RankedHit(new MeshPicking.Hit(fid, 0f, dist, 0f, new(pointer.x, pointer.y)), occ));
+                    }
                 }
 
                 var chosenFace = ChooseRanked(eligibleFaces);

@@ -1,3 +1,9 @@
+# Quality of Life 2.0.4
+
+### Bug Fixes
+
+- **Fixed X-Ray / Cutaway View Selecting Outside Faces Instead of Inside Faces:** In X-Ray view (`xRayMode`), **Better Picking 2.0** (`Faces` mode) now prioritizes back-facing interior faces first (matching vanilla Sprocket's X-Ray face picking), while keeping cutaway exterior faces reachable via `Alt+N` / `Alt+Scroll` cycling.
+
 # Quality of Life 2.0.3
 
 ### Bug Fixes & Improvements
